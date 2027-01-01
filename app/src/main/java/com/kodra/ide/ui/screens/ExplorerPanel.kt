@@ -115,7 +115,7 @@ fun ProjectExplorerPanel(
             }
             Row {
                 IconButton(
-                    onClick = { createFileDialog = "screens/new_screen.kodra" },
+                    onClick = { createFileDialog = "src/main/new_screen.kod" },
                     modifier = Modifier.testTag("explorer_new_file_btn")
                 ) {
                     Icon(Icons.Default.NoteAdd, contentDescription = "New file", modifier = Modifier.size(18.dp))
@@ -179,7 +179,7 @@ fun ProjectExplorerPanel(
                         .background(if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f) else Color.Transparent)
                         .clickable {
                             if (entry.isDirectory) {
-                                createFileDialog = "${entry.relativePath}/new_file.kodra"
+                                createFileDialog = "${entry.relativePath}/new_file.kod"
                             } else {
                                 onOpenFile(entry.relativePath)
                             }
@@ -209,7 +209,7 @@ fun ProjectExplorerPanel(
                                 DropdownMenuItem(
                                     text = { Text("New file here") },
                                     leadingIcon = { Icon(Icons.Default.NoteAdd, contentDescription = null) },
-                                    onClick = { menuOpen = false; createFileDialog = "${entry.relativePath}/screen.kodra" }
+                                    onClick = { menuOpen = false; createFileDialog = "${entry.relativePath}/new_file.kod" }
                                 )
                                 if (clipboard != null) {
                                     DropdownMenuItem(
@@ -255,7 +255,7 @@ fun ProjectExplorerPanel(
                 OutlinedTextField(
                     value = path,
                     onValueChange = { path = it },
-                    label = { Text("Relative path (e.g. screens/settings.kodra)") },
+                    label = { Text("Relative path (e.g. src/main/settings.kod)") },
                     singleLine = true,
                     textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFontFamily)
                 )
@@ -327,7 +327,11 @@ fun ProjectExplorerPanel(
 
 private fun fileIconAndColor(entry: ProjectFileEntry) = when {
     entry.isDirectory -> Icons.Default.Folder to AmberWarning
-    entry.name.endsWith(".kodra") -> Icons.Default.DataObject to Color(0xFF22D3EE)
+    entry.name.endsWith(".kod") -> Icons.Default.Code to Color(0xFF22D3EE)
+    entry.name.endsWith(".kmod") -> Icons.Default.Settings to AmberWarning
+    entry.name.endsWith(".kpkg") -> Icons.Default.DataObject to Color(0xFFA78BFA)
+    entry.name.endsWith(".klock") || entry.name == "kodra.lock" -> Icons.Default.Settings to Color(0xFF94A3B8)
+    entry.name.endsWith(".kodra") -> Icons.Default.DataObject to Color(0xFF38BDF8)
     entry.name.endsWith(".json") -> Icons.Default.DataObject to EmeraldAccent
     entry.name.endsWith(".kt") || entry.name.endsWith(".kts") -> Icons.Default.Code to IndigoAccent
     entry.name.endsWith(".xml") -> Icons.Default.Description to Color(0xFFF472B6)

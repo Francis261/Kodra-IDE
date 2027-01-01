@@ -50,10 +50,10 @@ class ProjectFileManager(private val context: Context) {
     suspend fun writeProjectFiles(projectId: String, files: Map<String, String>): String =
         withContext(Dispatchers.IO) {
             val dir = projectDir(projectId)
-            // Ensure standard subdirectories exist
-            File(dir, "screens").mkdirs()
-            File(dir, "logic").mkdirs()
-            File(dir, "assets").mkdirs()
+            // Ensure standard Kodra project directories exist
+            com.kodra.ide.core.KodraFileFormats.STANDARD_DIRECTORIES.forEach { sub ->
+                File(dir, sub).mkdirs()
+            }
             files.forEach { (relPath, content) ->
                 val target = resolveSafe(dir, relPath)
                 target.parentFile?.mkdirs()
@@ -180,10 +180,18 @@ class ProjectFileManager(private val context: Context) {
         val root = projectDir(projectId)
         val resolver = context.contentResolver
         val mime = resolver.getType(uri) ?: ""
-        val nameGuess = uri.lastPathSegment ?: "imported.kodra"
+        val nameGuess = uri.lastPathSegment ?: "imported.kod"
         var count = 0
 
-        if (mime.contains("zip") || nameGuess.endsWith(".zip", ignoreCase = true)) {
+        if (nameGuess.endsWith(com.kodra.ide.core.KodraFileFormats.PACKAGE_ARCHIVE_EXT, ignoreCase = true)) {
+            val baseName = nameGuess.substringAfterLast('/').ifBlank { "package.kpkg" }
+            val dest = resolveSafe(root, "packages/$baseName")
+            dest.parentFile?.mkdirs()
+            resolver.openInputStream(uri)?.use { inp ->
+                FileOutputStream(dest).use { out -> inp.copyTo(out) }
+            } ?: return@withContext 0 to "Could not read selected package archive."
+            return@withContext 1 to "Imported package archive ${dest.relativeTo(root).path}."
+        } else if (mime.contains("zip") || nameGuess.endsWith(".zip", ignoreCase = true)) {
             resolver.openInputStream(uri)?.use { stream ->
                 ZipInputStream(stream).use { zis ->
                     var entry: ZipEntry? = zis.nextEntry
@@ -206,11 +214,17 @@ class ProjectFileManager(private val context: Context) {
         } else {
             val content = resolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
                 ?: return@withContext 0 to "Could not read selected file."
-            val targetName = when {
-                nameGuess.endsWith(".kodra") || nameGuess.endsWith(".json") -> nameGuess.substringAfterLast('/')
-                else -> "imported.kodra"
+            val cleanName = nameGuess.substringAfterLast('/')
+            val lower = cleanName.lowercase()
+            val targetRel = when {
+                lower == com.kodra.ide.core.KodraFileFormats.MANIFEST_FILE -> com.kodra.ide.core.KodraFileFormats.MANIFEST_FILE
+                lower == com.kodra.ide.core.KodraFileFormats.LOCKFILE_NAME || lower.endsWith(com.kodra.ide.core.KodraFileFormats.LOCKFILE_EXT) -> cleanName
+                lower.endsWith(com.kodra.ide.core.KodraFileFormats.MODULE_MANIFEST_EXT) -> "modules/${cleanName.removeSuffix(com.kodra.ide.core.KodraFileFormats.MODULE_MANIFEST_EXT)}/$cleanName"
+                lower.endsWith(com.kodra.ide.core.KodraFileFormats.SOURCE_EXT) -> "src/main/$cleanName"
+                lower.endsWith(com.kodra.ide.core.KodraFileFormats.WORKSPACE_EXT) || lower.endsWith(".json") -> "screens/$cleanName"
+                else -> "src/main/imported.kod"
             }
-            val dest = resolveSafe(root, if (targetName == "kodra.json") "kodra.json" else "screens/$targetName")
+            val dest = resolveSafe(root, targetRel)
             dest.parentFile?.mkdirs()
             dest.writeText(content, Charsets.UTF_8)
             return@withContext 1 to "Imported ${dest.relativeTo(root).path}."

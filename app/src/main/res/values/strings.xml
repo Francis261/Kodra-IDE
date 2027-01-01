@@ -44,7 +44,7 @@
     <string name="desc_toggle_fold">Toggle code folding</string>
     <string name="desc_toggle_wrap">Toggle word wrap</string>
     <string name="empty_projects_title">No projects yet</string>
-    <string name="empty_projects_hint">Create a Kodra app from a template or import an existing .kodra file.</string>
+    <string name="empty_projects_hint">Create a Kodra app from a template or import a .kod / .kodra / .zip project.</string>
     <string name="empty_editor_title">No file open</string>
     <string name="empty_editor_hint">Select a source file from Explorer to start editing Kodra code.</string>
     <string name="empty_builds_title">No builds recorded</string>

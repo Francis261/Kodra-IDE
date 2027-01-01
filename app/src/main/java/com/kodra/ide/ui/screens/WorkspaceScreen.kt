@@ -28,12 +28,14 @@ import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Troubleshoot
+import androidx.compose.material.icons.filled.VerticalSplit
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -86,6 +88,7 @@ fun WorkspaceScreen(
     toolchainStatus: com.kodra.ide.builder.ToolchainStatus,
     onBackToDashboard: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenDocs: () -> Unit = {},
     onTabSelected: (WorkspaceTab) -> Unit,
     onExplorerSearchChange: (String) -> Unit,
     onOpenFile: (String) -> Unit,
@@ -119,6 +122,7 @@ fun WorkspaceScreen(
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     var searchVisible by remember { mutableStateOf(false) }
+    var splitPreview by remember { mutableStateOf(false) }
 
     val projectBuilds = remember(buildHistory, project.id) {
         buildHistory.filter { it.projectId == project.id }
@@ -206,7 +210,7 @@ fun WorkspaceScreen(
                                 Icon(Icons.Default.FolderOpen, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(36.dp))
                                 Text("No file open", style = MaterialTheme.typography.titleMedium)
                                 Text(
-                                    "Tap the Explorer icon to select or create a .kodra source file.",
+                                    "Tap the Explorer icon to select or create a .kod source file.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -275,6 +279,7 @@ fun WorkspaceScreen(
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isExpanded = maxWidth >= 700.dp
+        val canSplitPreview = maxWidth >= 840.dp
 
         ModalNavigationDrawer(
             drawerState = drawerState,
@@ -342,11 +347,29 @@ fun WorkspaceScreen(
                                     Icon(Icons.Default.Save, contentDescription = "Save file")
                                 }
                             }
+                            if (canSplitPreview && state.activeTab == WorkspaceTab.EDITOR) {
+                                IconButton(
+                                    onClick = { splitPreview = !splitPreview },
+                                    modifier = Modifier.testTag("topbar_split_preview_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.VerticalSplit,
+                                        contentDescription = if (splitPreview) "Close split preview" else "Open split preview",
+                                        tint = if (splitPreview) EmeraldAccent else MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
                             IconButton(
                                 onClick = { onTabSelected(WorkspaceTab.PREVIEW) },
                                 modifier = Modifier.testTag("topbar_preview_button")
                             ) {
                                 Icon(Icons.Default.PlayArrow, contentDescription = "Run live preview", tint = EmeraldAccent)
+                            }
+                            IconButton(
+                                onClick = onOpenDocs,
+                                modifier = Modifier.testTag("topbar_docs_button")
+                            ) {
+                                Icon(Icons.Default.MenuBook, contentDescription = "Open Kodra docs")
                             }
                             IconButton(onClick = onOpenSettings) {
                                 Icon(Icons.Default.Settings, contentDescription = "Settings")
@@ -401,8 +424,18 @@ fun WorkspaceScreen(
                         }
                         Box(modifier = Modifier.width(1.dp).fillMaxHeight().background(MaterialTheme.colorScheme.outlineVariant))
                     }
-                    Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                        workspaceBody()
+                    if (canSplitPreview && splitPreview && state.activeTab == WorkspaceTab.EDITOR) {
+                        Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                            workspaceBody()
+                        }
+                        Box(modifier = Modifier.width(1.dp).fillMaxHeight().background(MaterialTheme.colorScheme.outlineVariant))
+                        Box(modifier = Modifier.weight(0.9f).fillMaxHeight()) {
+                            PreviewPanel(snapshot = state.compilation)
+                        }
+                    } else {
+                        Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                            workspaceBody()
+                        }
                     }
                 }
             }

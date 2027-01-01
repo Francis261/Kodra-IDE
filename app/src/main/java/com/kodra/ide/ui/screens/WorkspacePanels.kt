@@ -74,15 +74,70 @@ import com.kodra.ide.builder.BuildProgress
 import com.kodra.ide.builder.BuildResult
 import com.kodra.ide.builder.BuildType
 import com.kodra.ide.builder.ToolchainStatus
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
+import androidx.compose.material.icons.filled.AutoFixHigh
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.ui.platform.LocalContext
+import com.kodra.ide.compiler.diagnostics.Diagnostic
 import com.kodra.ide.compiler.diagnostics.DiagnosticSeverity
 import com.kodra.ide.data.db.BuildHistoryEntity
 import com.kodra.ide.preview.KodraLivePreviewCanvas
+import com.kodra.ide.preview.PreviewLogEntry
+import com.kodra.ide.preview.currentPreviewTimeText
 import com.kodra.ide.terminal.TerminalLine
 import com.kodra.ide.terminal.TerminalLineKind
 import com.kodra.ide.ui.theme.AmberWarning
 import com.kodra.ide.ui.theme.EmeraldAccent
 import com.kodra.ide.ui.theme.JetBrainsMonoFontFamily
 import com.kodra.ide.ui.theme.RoseError
+
+private data class QuickFixSuggestion(val label: String, val snippet: String)
+
+private fun quickFixFor(diag: Diagnostic): QuickFixSuggestion? = when (diag.code) {
+    "KDR2045" -> QuickFixSuggestion(
+        label = "Declare string state slot",
+        snippet = "\"newState\": { \"type\": \"string\", \"initial\": \"\" }"
+    )
+    "KDR2050" -> QuickFixSuggestion(
+        label = "Add screen stub",
+        snippet = "{ \"id\": \"newScreen\", \"title\": \"New Screen\", \"components\": [] }"
+    )
+    "KDR2060" -> QuickFixSuggestion(
+        label = "Add state variable",
+        snippet = "\"valueName\": { \"type\": \"string\", \"initial\": \"\" }"
+    )
+    "KDR2070" -> QuickFixSuggestion(
+        label = "Wrap in repeat loop",
+        snippet = "{ \"type\": \"repeat\", \"count\": 5, \"indexVar\": \"i\", \"body\": [{ \"type\": \"break\" }] }"
+    )
+    "KDR3002" -> QuickFixSuggestion(
+        label = "Mark type nullable (?)",
+        snippet = "\"type\": \"string?\", \"initial\": null"
+    )
+    "KDR3012" -> QuickFixSuggestion(
+        label = "Declare boolean binding",
+        snippet = "\"flag\": { \"type\": \"boolean\", \"initial\": false }"
+    )
+    "KDR3013" -> QuickFixSuggestion(
+        label = "Declare numeric binding",
+        snippet = "\"sliderValue\": { \"type\": \"number\", \"initial\": 50 }"
+    )
+    "KDR3040" -> QuickFixSuggestion(
+        label = "Pass args array",
+        snippet = "\"args\": []"
+    )
+    "KDR3043" -> QuickFixSuggestion(
+        label = "Add matching return value",
+        snippet = "{ \"type\": \"return\", \"value\": 0 }"
+    )
+    else -> null
+}
 
 // ═══════════════════════════════════════════════════════════════════════
 // 1. Compiler Pipeline Inspector & Diagnostics Panel
@@ -172,6 +227,7 @@ fun InspectorPanel(
                         }
                     }
                 } else {
+                    val context = LocalContext.current
                     LazyColumn(
                         contentPadding = PaddingValues(12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -182,6 +238,7 @@ fun InspectorPanel(
                                 DiagnosticSeverity.WARNING -> Icons.Default.Warning to AmberWarning
                                 DiagnosticSeverity.INFO -> Icons.Default.Info to MaterialTheme.colorScheme.primary
                             }
+                            val fix = remember(diag.code, diag.message) { quickFixFor(diag) }
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
                                 color = MaterialTheme.colorScheme.surface,
@@ -190,20 +247,63 @@ fun InspectorPanel(
                                     .fillMaxWidth()
                                     .clickable { onJumpToDiagnostic(diag.span.file, diag.span.line) }
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(12.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    verticalAlignment = Alignment.Top
-                                ) {
-                                    Icon(icon, contentDescription = diag.severity.name, tint = color, modifier = Modifier.size(18.dp))
-                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            Text(diag.code, style = MaterialTheme.typography.labelSmall, color = color, fontWeight = FontWeight.Bold)
-                                            Text(diag.span.format(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        verticalAlignment = Alignment.Top
+                                    ) {
+                                        Icon(icon, contentDescription = diag.severity.name, tint = color, modifier = Modifier.size(18.dp))
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                Text(diag.code, style = MaterialTheme.typography.labelSmall, color = color, fontWeight = FontWeight.Bold)
+                                                Text(diag.span.format(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
+                                            Text(diag.message, style = MaterialTheme.typography.bodyMedium)
+                                            diag.hint?.let {
+                                                Text("Hint: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                                            }
                                         }
-                                        Text(diag.message, style = MaterialTheme.typography.bodyMedium)
-                                        diag.hint?.let {
-                                            Text("Hint: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                                    }
+                                    if (fix != null) {
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
+                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(start = 10.dp, end = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.weight(1f),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    Icon(Icons.Default.AutoFixHigh, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(15.dp))
+                                                    Text(
+                                                        text = fix.label,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                                TextButton(
+                                                    onClick = {
+                                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                                        cm?.setPrimaryClip(ClipData.newPlainText(fix.label, fix.snippet))
+                                                        Toast.makeText(context, "Copied fix: ${fix.label}", Toast.LENGTH_SHORT).show()
+                                                    },
+                                                    modifier = Modifier.testTag("quick_fix_${diag.code.lowercase()}")
+                                                ) {
+                                                    Icon(Icons.Default.ContentCopy, contentDescription = "Copy quick fix", modifier = Modifier.size(14.dp))
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text("Copy Fix", style = MaterialTheme.typography.labelSmall)
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -697,6 +797,9 @@ fun PreviewPanel(
     var tabletFrame by remember { mutableStateOf(false) }
     var liveState by remember { mutableStateOf<Map<String, Any?>>(emptyMap()) }
     var activeScreenId by remember { mutableStateOf("") }
+    var logFilter by remember { mutableStateOf("ALL") }
+    var nextLogId by remember { mutableStateOf(1L) }
+    val logEntries = remember(resetToken) { mutableStateListOf<PreviewLogEntry>() }
 
     Column(
         modifier = modifier
@@ -714,7 +817,7 @@ fun PreviewPanel(
             Column(modifier = Modifier.weight(1f)) {
                 Text("Native Preview Runtime", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "Executes compiled Kodra Typed IR live",
+                    "Executes compiled Kodra Typed IR v1.3 live",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary
                 )
@@ -754,6 +857,16 @@ fun PreviewPanel(
                 onStateSnapshot = { st, scr ->
                     liveState = st
                     activeScreenId = scr
+                },
+                onLog = { level, msg ->
+                    val entry = PreviewLogEntry(
+                        id = nextLogId++,
+                        level = level.uppercase(),
+                        message = msg,
+                        timeText = currentPreviewTimeText()
+                    )
+                    logEntries.add(entry)
+                    if (logEntries.size > 200) logEntries.removeAt(0)
                 }
             )
 
@@ -784,6 +897,98 @@ fun PreviewPanel(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                        }
+                    }
+                }
+            }
+
+            // In-App Log Console
+            val filteredLogs = remember(logEntries.size, logFilter) {
+                if (logFilter == "ALL") logEntries.toList()
+                else logEntries.filter { it.level == logFilter }
+            }
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Default.Terminal, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                            Text(
+                                "LOG CONSOLE (${filteredLogs.size})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        IconButton(
+                            onClick = { logEntries.clear() },
+                            modifier = Modifier.testTag("preview_log_clear_button")
+                        ) {
+                            Icon(Icons.Default.DeleteSweep, contentDescription = "Clear preview logs", modifier = Modifier.size(18.dp))
+                        }
+                    }
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(listOf("ALL", "INFO", "DEBUG", "WARN", "ERROR")) { lvl ->
+                            FilterChip(
+                                selected = logFilter == lvl,
+                                onClick = { logFilter = lvl },
+                                label = { Text(lvl, style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                    }
+                    if (filteredLogs.isEmpty()) {
+                        Text(
+                            text = "No log entries yet. Trigger a 'log', lifecycle hook, or HTTP action in Preview.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            filteredLogs.takeLast(40).forEach { entry ->
+                                val lvlColor = when (entry.level) {
+                                    "ERROR" -> RoseError
+                                    "WARN" -> AmberWarning
+                                    "DEBUG" -> MaterialTheme.colorScheme.secondary
+                                    else -> EmeraldAccent
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.Top
+                                ) {
+                                    Text(
+                                        text = entry.timeText,
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontSize = 10.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = entry.level,
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = lvlColor
+                                    )
+                                    Text(
+                                        text = entry.message,
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onBackground,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
                         }
                     }
                 }

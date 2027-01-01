@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
@@ -71,6 +72,7 @@ import coil.compose.AsyncImage
 import com.kodra.ide.R
 import com.kodra.ide.data.db.BuildHistoryEntity
 import com.kodra.ide.data.db.KodraProjectEntity
+import com.kodra.ide.language.KodraSpec
 import com.kodra.ide.project.KodraTemplate
 import com.kodra.ide.project.ProjectTemplates
 import com.kodra.ide.ui.theme.AmberWarning
@@ -91,6 +93,7 @@ fun DashboardScreen(
     onTogglePin: (KodraProjectEntity) -> Unit,
     onImportProject: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenDocs: (DocsTab) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var searchQuery by remember { mutableStateOf("") }
@@ -172,15 +175,27 @@ fun DashboardScreen(
                                 )
                             }
                         }
-                        IconButton(
-                            onClick = onOpenSettings,
-                            modifier = Modifier.testTag("dashboard_settings_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Settings,
-                                contentDescription = "Open IDE settings",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = { onOpenDocs(DocsTab.OVERVIEW) },
+                                modifier = Modifier.testTag("dashboard_docs_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.MenuBook,
+                                    contentDescription = "Open Kodra documentation",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            IconButton(
+                                onClick = onOpenSettings,
+                                modifier = Modifier.testTag("dashboard_settings_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Settings,
+                                    contentDescription = "Open IDE settings",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     }
                 }
@@ -229,7 +244,7 @@ fun DashboardScreen(
                                     color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
                                 ) {
                                     Text(
-                                        text = "KODRA COMPILER v1.0",
+                                        text = "KODRA COMPILER v${KodraSpec.SPEC_VERSION}",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
@@ -269,6 +284,69 @@ fun DashboardScreen(
                                             Text("Import")
                                         }
                                     }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Quick-access Docs & Changelog Cards
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { onOpenDocs(DocsTab.OVERVIEW) }
+                                .testTag("dashboard_quick_docs_card")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(Icons.Default.MenuBook, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                                Column {
+                                    Text("Docs", style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        "Spec v${KodraSpec.SPEC_VERSION} • ${KodraSpec.builtinFunctions.size} built-ins",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { onOpenDocs(DocsTab.CHANGELOG) }
+                                .testTag("dashboard_quick_changelog_card")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(Icons.Default.History, contentDescription = null, tint = EmeraldAccent, modifier = Modifier.size(20.dp))
+                                Column {
+                                    Text("Changelog", style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        "Latest v1.4.0 notes",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                             }
                         }
@@ -331,7 +409,7 @@ fun DashboardScreen(
                                 Icon(Icons.Default.Code, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(32.dp))
                                 Text("No matching projects", style = MaterialTheme.typography.titleMedium)
                                 Text(
-                                    "Create a Kodra app from a template below or import a .kodra / .zip project.",
+                                    "Create a Kodra app from a template below or import a .kod / .kodra / .zip project.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )

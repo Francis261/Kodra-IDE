@@ -20,6 +20,8 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.kodra.ide.ui.screens.DashboardScreen
+import com.kodra.ide.ui.screens.DocsScreen
+import com.kodra.ide.ui.screens.DocsTab
 import com.kodra.ide.ui.screens.SettingsScreen
 import com.kodra.ide.ui.screens.WorkspaceScreen
 import com.kodra.ide.ui.theme.KodraIdeTheme
@@ -30,7 +32,8 @@ import java.io.File
 private enum class RootRoute {
     DASHBOARD,
     WORKSPACE,
-    SETTINGS
+    SETTINGS,
+    DOCS
 }
 
 class MainActivity : ComponentActivity() {
@@ -47,6 +50,7 @@ class MainActivity : ComponentActivity() {
 
             var route by remember { mutableStateOf(RootRoute.DASHBOARD) }
             var previousRoute by remember { mutableStateOf(RootRoute.DASHBOARD) }
+            var docsInitialTab by remember { mutableStateOf(DocsTab.OVERVIEW) }
             var pendingExportFile by remember { mutableStateOf<File?>(null) }
 
             val importNewProjectLauncher = rememberLauncherForActivityResult(
@@ -75,6 +79,11 @@ class MainActivity : ComponentActivity() {
             }
 
             LaunchedEffect(Unit) {
+                val viewUri = if (intent?.action == Intent.ACTION_VIEW) intent.data else null
+                if (viewUri != null) {
+                    vm.importAsNewProject(viewUri)
+                    route = RootRoute.WORKSPACE
+                }
                 vm.events.collect { event ->
                     when (event) {
                         is IdeEvent.Toast -> {
@@ -156,6 +165,11 @@ class MainActivity : ComponentActivity() {
                         onOpenSettings = {
                             previousRoute = RootRoute.DASHBOARD
                             route = RootRoute.SETTINGS
+                        },
+                        onOpenDocs = { tab ->
+                            previousRoute = RootRoute.DASHBOARD
+                            docsInitialTab = tab
+                            route = RootRoute.DOCS
                         }
                     )
 
@@ -168,6 +182,11 @@ class MainActivity : ComponentActivity() {
                         onOpenSettings = {
                             previousRoute = RootRoute.WORKSPACE
                             route = RootRoute.SETTINGS
+                        },
+                        onOpenDocs = {
+                            previousRoute = RootRoute.WORKSPACE
+                            docsInitialTab = DocsTab.OVERVIEW
+                            route = RootRoute.DOCS
                         },
                         onTabSelected = vm::setWorkspaceTab,
                         onExplorerSearchChange = vm::setExplorerQuery,
@@ -203,6 +222,11 @@ class MainActivity : ComponentActivity() {
                         settings = settings,
                         onUpdateSettings = vm::updateSettings,
                         onClearBuildHistory = vm::clearBuildHistory,
+                        onBack = { route = previousRoute }
+                    )
+
+                    RootRoute.DOCS -> DocsScreen(
+                        initialTab = docsInitialTab,
                         onBack = { route = previousRoute }
                     )
                 }

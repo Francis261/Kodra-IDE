@@ -178,9 +178,12 @@ class KodraIdeViewModel(application: Application) : AndroidViewModel(application
             val tree = fileManager.listTree(project.id)
             val allFiles = fileManager.readAllSourceFiles(project.id)
             val initialFile = when {
+                allFiles.containsKey("src/main/home.kod") -> "src/main/home.kod"
+                allFiles.containsKey("src/main/main.kod") -> "src/main/main.kod"
+                allFiles.containsKey("screens/home.kod") -> "screens/home.kod"
                 allFiles.containsKey("screens/home.kodra") -> "screens/home.kodra"
                 allFiles.containsKey("kodra.json") -> "kodra.json"
-                else -> allFiles.keys.firstOrNull { !it.endsWith(".zip") }
+                else -> allFiles.keys.firstOrNull { !it.endsWith(".zip") && !it.endsWith(".kpkg") }
             }
             val tabs = initialFile?.let { path ->
                 listOf(EditorTab(path, allFiles[path] ?: ""))
@@ -393,6 +396,41 @@ class KodraIdeViewModel(application: Application) : AndroidViewModel(application
         val clean = relativePath.trim().trimStart('/')
         if (clean.isBlank()) return
         val starter = when {
+            clean.endsWith(".kod") && (clean.startsWith("src/main/") || clean.startsWith("screens/")) -> {
+                val id = clean.substringAfterLast('/').removeSuffix(".kod").replace(Regex("[^a-zA-Z0-9_]"), "_")
+                """
+                {
+                  "id": "$id",
+                  "title": "${id.replaceFirstChar { it.uppercase() }}",
+                  "components": [
+                    { "type": "heading", "value": "${id.replaceFirstChar { it.uppercase() }}" },
+                    { "type": "text", "value": "New Kodra (.kod) screen ready." }
+                  ]
+                }
+                """.trimIndent()
+            }
+            clean.endsWith(".kmod") -> {
+                val modName = clean.substringBeforeLast('/', "module").substringAfterLast('/').ifBlank { "module" }
+                """
+                {
+                  "formatVersion": "1.0",
+                  "name": "$modName",
+                  "version": "1.0.0",
+                  "entry": "$modName.kod",
+                  "exports": [],
+                  "platforms": ["android", "ios"],
+                  "dependencies": {}
+                }
+                """.trimIndent()
+            }
+            clean.endsWith(".klock") || clean.endsWith("kodra.lock") -> {
+                """
+                {
+                  "lockVersion": "1.0",
+                  "packages": {}
+                }
+                """.trimIndent()
+            }
             clean.endsWith(".kodra") && clean.startsWith("screens/") -> {
                 val id = clean.substringAfterLast('/').removeSuffix(".kodra").replace(Regex("[^a-zA-Z0-9_]"), "_")
                 """
@@ -406,6 +444,7 @@ class KodraIdeViewModel(application: Application) : AndroidViewModel(application
                 }
                 """.trimIndent()
             }
+            clean.endsWith(".kod") -> "// Kodra source file\n"
             clean.endsWith(".kodra") || clean.endsWith(".json") -> "{\n  \n}"
             clean.endsWith(".kt") -> "package ${project.packageName}\n\n"
             else -> ""

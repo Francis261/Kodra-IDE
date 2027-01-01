@@ -9,6 +9,9 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextDecoration
 import com.kodra.ide.compiler.diagnostics.Diagnostic
 import com.kodra.ide.compiler.diagnostics.DiagnosticSeverity
+import com.kodra.ide.compiler.lexer.KodraLexer
+import com.kodra.ide.compiler.lexer.KodraSourceFormat
+import com.kodra.ide.compiler.lexer.KodraTokenKind
 import com.kodra.ide.ui.theme.EditorSyntaxTheme
 
 data class EditorSymbol(
@@ -159,29 +162,40 @@ object SymbolFinder {
     private val ID_REGEX = Regex(""""(id|name)"\s*:\s*"([^"]+)"""")
     private val TYPE_REGEX = Regex(""""type"\s*:\s*"([^"]+)"""")
     private val KT_DECL_REGEX = Regex("""\b(fun|class|object|interface|data class)\s+([A-Za-z_][A-Za-z0-9_]*)""")
+    private val KOD_DECL_REGEX = Regex("""\b(fn|class|struct|interface|enum|screen|component|module|type)\s+([A-Za-z_][A-Za-z0-9_]*)""")
     private val KEY_REGEX = Regex("""^\s*"([^"]+)"\s*:\s*[\{\[]""")
 
     fun findSymbols(fileName: String, text: String): List<EditorSymbol> {
         val symbols = mutableListOf<EditorSymbol>()
-        val isKt = fileName.endsWith(".kt") || fileName.endsWith(".kts")
+        val lower = fileName.lowercase()
+        val isKt = lower.endsWith(".kt") || lower.endsWith(".kts")
+        val isTextKod = lower.endsWith(".kod") && KodraSourceFormat.detect(text) == KodraSourceFormat.KODRA_LANG
         text.lines().forEachIndexed { idx, line ->
             val ln = idx + 1
-            if (isKt) {
-                KT_DECL_REGEX.find(line)?.let { m ->
-                    symbols.add(EditorSymbol(m.groupValues[2], m.groupValues[1].uppercase(), ln))
-                }
-            } else {
-                ID_REGEX.find(line)?.let { m ->
-                    symbols.add(EditorSymbol(m.groupValues[2], m.groupValues[1].uppercase(), ln))
-                }
-                KEY_REGEX.find(line)?.let { m ->
-                    val k = m.groupValues[1]
-                    if (symbols.none { it.line == ln && it.name == k }) {
-                        symbols.add(EditorSymbol(k, "BLOCK", ln))
+            when {
+                isKt -> {
+                    KT_DECL_REGEX.find(line)?.let { m ->
+                        symbols.add(EditorSymbol(m.groupValues[2], m.groupValues[1].uppercase(), ln))
                     }
                 }
-                TYPE_REGEX.find(line)?.let { m ->
-                    symbols.add(EditorSymbol(m.groupValues[1], "COMP", ln))
+                isTextKod -> {
+                    KOD_DECL_REGEX.find(line)?.let { m ->
+                        symbols.add(EditorSymbol(m.groupValues[2], m.groupValues[1].uppercase(), ln))
+                    }
+                }
+                else -> {
+                    ID_REGEX.find(line)?.let { m ->
+                        symbols.add(EditorSymbol(m.groupValues[2], m.groupValues[1].uppercase(), ln))
+                    }
+                    KEY_REGEX.find(line)?.let { m ->
+                        val k = m.groupValues[1]
+                        if (symbols.none { it.line == ln && it.name == k }) {
+                            symbols.add(EditorSymbol(k, "BLOCK", ln))
+                        }
+                    }
+                    TYPE_REGEX.find(line)?.let { m ->
+                        symbols.add(EditorSymbol(m.groupValues[1], "COMP", ln))
+                    }
                 }
             }
         }
@@ -354,7 +368,15 @@ object KodraSyntaxHighlighter {
         if (enabled) {
             val lower = fileName.lowercase()
             when {
-                lower.endsWith(".kodra") || lower.endsWith(".json") -> highlightJson(text, theme)
+                lower.endsWith(".kod") -> {
+                    if (KodraSourceFormat.detect(text) == KodraSourceFormat.JSON_SCHEMA) {
+                        highlightJson(text, theme)
+                    } else {
+                        highlightKodraLang(fileName, text, theme)
+                    }
+                }
+                lower.endsWith(".kodra") || lower.endsWith(".kmod") || lower.endsWith(".klock") ||
+                    lower.endsWith("kodra.lock") || lower.endsWith(".json") -> highlightJson(text, theme)
                 lower.endsWith(".kt") || lower.endsWith(".kts") -> highlightKotlin(text, theme)
                 lower.endsWith(".xml") -> highlightXml(text, theme)
                 lower.endsWith(".properties") -> highlightProperties(text, theme)
@@ -429,6 +451,47 @@ object KodraSyntaxHighlighter {
         val interpRegex = Regex("""\$\{[^}]+\}""")
         interpRegex.findAll(text).forEach {
             addStyle(SpanStyle(color = theme.keyword, fontWeight = FontWeight.Medium), it.range.first, it.range.last + 1)
+        }
+    }
+
+    private fun AnnotatedString.Builder.highlightKodraLang(fileName: String, text: String, theme: EditorSyntaxTheme) {
+        // Comments first so keywords inside comments stay muted
+        Regex("""//.*""").findAll(text).forEach {
+            addStyle(SpanStyle(color = theme.comment, fontStyle = FontStyle.Italic), it.range.first, it.range.last + 1)
+        }
+        Regex("""/\*[\s\S]*?\*/""").findAll(text).forEach {
+            addStyle(SpanStyle(color = theme.comment, fontStyle = FontStyle.Italic), it.range.first, it.range.last + 1)
+        }
+        val tokens = KodraLexer(fileName, text).tokenizeAll()
+        tokens.forEach { tok ->
+            val start = tok.span.offset
+            val end = (start + tok.span.length).coerceAtMost(text.length)
+            if (start < 0 || start >= text.length || end <= start) return@forEach
+            val style = when (tok.kind) {
+                KodraTokenKind.INT_LIT, KodraTokenKind.FLOAT_LIT -> SpanStyle(color = theme.number)
+                KodraTokenKind.STRING_LIT, KodraTokenKind.STRING_START, KodraTokenKind.STRING_PART,
+                KodraTokenKind.STRING_END, KodraTokenKind.CHAR_LIT -> SpanStyle(color = theme.string)
+                KodraTokenKind.INTERP_START, KodraTokenKind.INTERP_END -> SpanStyle(color = theme.keyword, fontWeight = FontWeight.Bold)
+                KodraTokenKind.TRUE, KodraTokenKind.FALSE, KodraTokenKind.NULL ->
+                    SpanStyle(color = theme.booleanNull, fontWeight = FontWeight.Medium)
+                KodraTokenKind.IDENT -> {
+                    if (tok.lexeme.firstOrNull()?.isUpperCase() == true) SpanStyle(color = theme.typeName) else null
+                }
+                KodraTokenKind.LET, KodraTokenKind.CONST, KodraTokenKind.VAR, KodraTokenKind.FN,
+                KodraTokenKind.CLASS, KodraTokenKind.STRUCT, KodraTokenKind.INTERFACE, KodraTokenKind.ENUM,
+                KodraTokenKind.TYPE, KodraTokenKind.IMPORT, KodraTokenKind.EXPORT, KodraTokenKind.FROM,
+                KodraTokenKind.AS, KodraTokenKind.MODULE, KodraTokenKind.PUB, KodraTokenKind.PRIVATE,
+                KodraTokenKind.INTERNAL, KodraTokenKind.OVERRIDE, KodraTokenKind.EXTENDS, KodraTokenKind.IMPLEMENTS,
+                KodraTokenKind.PLATFORM, KodraTokenKind.SCREEN, KodraTokenKind.STATE, KodraTokenKind.COMPONENT,
+                KodraTokenKind.IF, KodraTokenKind.ELSE, KodraTokenKind.MATCH, KodraTokenKind.SWITCH,
+                KodraTokenKind.CASE, KodraTokenKind.DEFAULT, KodraTokenKind.FOR, KodraTokenKind.IN,
+                KodraTokenKind.WHILE, KodraTokenKind.REPEAT, KodraTokenKind.BREAK, KodraTokenKind.CONTINUE,
+                KodraTokenKind.RETURN, KodraTokenKind.TRY, KodraTokenKind.CATCH, KodraTokenKind.FINALLY,
+                KodraTokenKind.THROW, KodraTokenKind.ASYNC, KodraTokenKind.AWAIT, KodraTokenKind.THIS,
+                KodraTokenKind.SUPER -> SpanStyle(color = theme.keyword, fontWeight = FontWeight.Medium)
+                else -> null
+            }
+            if (style != null) addStyle(style, start, end)
         }
     }
 

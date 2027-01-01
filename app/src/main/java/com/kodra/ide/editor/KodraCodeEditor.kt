@@ -501,6 +501,37 @@ fun KodraCodeEditorPane(
             }
         }
 
+        // Live parameter signature hint for built-in calls (e.g. clamp(x, min, max))
+        val activeSignatureHint = remember(tfv.text, tfv.selection.start) {
+            findActiveBuiltinSignature(tfv.text, tfv.selection.start)
+        }
+        if (!foldedMode && activeSignatureHint != null) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f))
+                    .padding(horizontal = 12.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "SIG",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = activeSignatureHint,
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
         // Autocomplete suggestions strip
         if (!foldedMode && completions.isNotEmpty() && wordPrefix.isNotEmpty()) {
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -733,3 +764,32 @@ fun KodraCodeEditorPane(
         )
     }
 }
+
+private fun findActiveBuiltinSignature(text: String, cursor: Int): String? {
+    val safeCursor = cursor.coerceIn(0, text.length)
+    val startBound = (safeCursor - 80).coerceAtLeast(0)
+    var depth = 0
+    for (i in safeCursor - 1 downTo startBound) {
+        when (text[i]) {
+            ')' -> depth++
+            '(' -> {
+                if (depth > 0) {
+                    depth--
+                } else {
+                    var end = i
+                    while (end > 0 && text[end - 1].isWhitespace()) end--
+                    var start = end
+                    while (start > 0 && (text[start - 1].isLetterOrDigit() || text[start - 1] == '_')) start--
+                    if (start < end) {
+                        val fnName = text.substring(start, end)
+                        return KodraSpec.builtinSignatures[fnName]
+                    }
+                    return null
+                }
+            }
+            '\n', ';', '{', '}' -> if (depth == 0) return null
+        }
+    }
+    return null
+}
+
