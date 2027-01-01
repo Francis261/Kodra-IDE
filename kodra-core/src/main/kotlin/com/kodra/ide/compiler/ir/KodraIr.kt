@@ -213,6 +213,15 @@ sealed class IrInstruction {
     data class PickMedia(val targetVar: String, val mediaType: String = "image", val onSuccess: List<IrInstruction> = emptyList()) : IrInstruction()
     data class StorageWrite(val key: IrExpr, val value: IrExpr) : IrInstruction()
     data class StorageRead(val key: IrExpr, val targetVar: String, val defaultValue: IrExpr? = null) : IrInstruction()
+    data class NativeCall(
+        val extension: String,
+        val method: String,
+        val args: List<IrExpr> = emptyList(),
+        val targetVar: String? = null,
+        val errorVar: String = "error",
+        val onSuccess: List<IrInstruction> = emptyList(),
+        val onError: List<IrInstruction> = emptyList()
+    ) : IrInstruction()
 }
 
 /**
@@ -261,6 +270,10 @@ object IrPermissionAnalyzer {
                     }
                     is IrInstruction.StorageWrite,
                     is IrInstruction.StorageRead -> caps.add(PlatformCapability.STORAGE)
+                    is IrInstruction.NativeCall -> {
+                        scanInstructions(ins.onSuccess)
+                        scanInstructions(ins.onError)
+                    }
                     is IrInstruction.Navigate,
                     is IrInstruction.NavigateBack -> caps.add(PlatformCapability.NAVIGATION)
                     is IrInstruction.Branch -> {
@@ -627,6 +640,21 @@ object IrBuilder {
                 defaultValue = a.defaultValue?.let { lowerExpr(it, types, fnReturns) }
             )
         )
+        is KodraAction.NativeCall -> {
+            val okScope = types.toMutableMap().apply { put("result", KodraType.ANY) }
+            val errScope = types.toMutableMap().apply { put(a.errorVar, KodraType.STRING) }
+            listOf(
+                IrInstruction.NativeCall(
+                    extension = a.extension,
+                    method = a.method,
+                    args = a.args.map { lowerExpr(it, types, fnReturns) },
+                    targetVar = a.targetVar,
+                    errorVar = a.errorVar,
+                    onSuccess = a.onSuccess.flatMap { lowerAction(it, okScope, fnReturns) },
+                    onError = a.onError.flatMap { lowerAction(it, errScope, fnReturns) }
+                )
+            )
+        }
         is KodraAction.Sequence -> a.actions.flatMap { lowerAction(it, types, fnReturns) }
         is KodraAction.NoOp -> emptyList()
     }
@@ -823,6 +851,19 @@ object IrPrinter {
             is IrInstruction.StorageRead -> {
                 val def = ins.defaultValue?.let { " default=${fmtExpr(it)}" } ?: ""
                 sb.appendLine("${pad}store.kv.read ${fmtExpr(ins.key)} -> %${ins.targetVar}$def")
+            }
+            is IrInstruction.NativeCall -> {
+                val args = ins.args.joinToString(", ") { fmtExpr(it) }
+                val tgt = ins.targetVar?.let { " -> %$it" } ?: ""
+                sb.appendLine("${pad}native.call @${ins.extension}.${ins.method}($args)$tgt")
+                if (ins.onSuccess.isNotEmpty()) {
+                    sb.appendLine("$pad  on_success:")
+                    ins.onSuccess.forEach { printInstr(it, indent + 4, sb) }
+                }
+                if (ins.onError.isNotEmpty()) {
+                    sb.appendLine("$pad  on_error %${ins.errorVar}:")
+                    ins.onError.forEach { printInstr(it, indent + 4, sb) }
+                }
             }
         }
     }

@@ -618,6 +618,35 @@ object IrJsonSerializer {
                     writeExpr(sb, it)
                 }
             }
+            is IrInstruction.NativeCall -> {
+                kv(sb, "op", "native_call", first = true)
+                kv(sb, "extension", ins.extension)
+                kv(sb, "method", ins.method)
+                sb.append(",\"args\":[")
+                ins.args.forEachIndexed { i, a ->
+                    if (i > 0) sb.append(',')
+                    writeExpr(sb, a)
+                }
+                sb.append(']')
+                ins.targetVar?.let { kv(sb, "targetVar", it) }
+                kv(sb, "errorVar", ins.errorVar)
+                if (ins.onSuccess.isNotEmpty()) {
+                    sb.append(",\"onSuccess\":[")
+                    ins.onSuccess.forEachIndexed { i, b ->
+                        if (i > 0) sb.append(',')
+                        writeInstr(sb, b)
+                    }
+                    sb.append(']')
+                }
+                if (ins.onError.isNotEmpty()) {
+                    sb.append(",\"onError\":[")
+                    ins.onError.forEachIndexed { i, b ->
+                        if (i > 0) sb.append(',')
+                        writeInstr(sb, b)
+                    }
+                    sb.append(']')
+                }
+            }
         }
         sb.append('}')
     }

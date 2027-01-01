@@ -474,6 +474,17 @@ object IrOptimizer {
                         constEnv.remove(ins.targetVar)
                         out.add(ins.copy(key = k, defaultValue = def))
                     }
+                    is IrInstruction.NativeCall -> {
+                        val optArgs = ins.args.map { optExpr(substituteConstants(it, constEnv)) }
+                        constEnv.clear()
+                        out.add(
+                            ins.copy(
+                                args = optArgs,
+                                onSuccess = optInstructions(ins.onSuccess),
+                                onError = optInstructions(ins.onError)
+                            )
+                        )
+                    }
                     else -> out.add(ins)
                 }
             }
@@ -535,6 +546,7 @@ object IrOptimizer {
                 is IrInstruction.HttpRequest -> containsCallOrReturn(ins.onSuccess, targetFn) || containsCallOrReturn(ins.onError, targetFn)
                 is IrInstruction.Delay -> containsCallOrReturn(ins.actions, targetFn)
                 is IrInstruction.PickMedia -> containsCallOrReturn(ins.onSuccess, targetFn)
+                is IrInstruction.NativeCall -> containsCallOrReturn(ins.onSuccess, targetFn) || containsCallOrReturn(ins.onError, targetFn)
                 else -> false
             }
         }
@@ -568,6 +580,7 @@ object IrOptimizer {
                     is IrInstruction.HttpRequest -> out.add(ins.copy(onSuccess = inlineInstructions(ins.onSuccess), onError = inlineInstructions(ins.onError)))
                     is IrInstruction.Delay -> out.add(ins.copy(actions = inlineInstructions(ins.actions)))
                     is IrInstruction.PickMedia -> out.add(ins.copy(onSuccess = inlineInstructions(ins.onSuccess)))
+                    is IrInstruction.NativeCall -> out.add(ins.copy(onSuccess = inlineInstructions(ins.onSuccess), onError = inlineInstructions(ins.onError)))
                     else -> out.add(ins)
                 }
             }
@@ -653,6 +666,11 @@ object IrOptimizer {
                     is IrInstruction.PickMedia -> collectInstrCalls(ins.onSuccess, out)
                     is IrInstruction.StorageWrite -> { collectExprCalls(ins.key, out); collectExprCalls(ins.value, out) }
                     is IrInstruction.StorageRead -> { collectExprCalls(ins.key, out); ins.defaultValue?.let { collectExprCalls(it, out) } }
+                    is IrInstruction.NativeCall -> {
+                        ins.args.forEach { collectExprCalls(it, out) }
+                        collectInstrCalls(ins.onSuccess, out)
+                        collectInstrCalls(ins.onError, out)
+                    }
                     else -> Unit
                 }
             }
@@ -702,6 +720,7 @@ object IrOptimizer {
                     is IrInstruction.HttpRequest -> { collectNavTargets(ins.onSuccess, out); collectNavTargets(ins.onError, out) }
                     is IrInstruction.Delay -> collectNavTargets(ins.actions, out)
                     is IrInstruction.PickMedia -> collectNavTargets(ins.onSuccess, out)
+                    is IrInstruction.NativeCall -> { collectNavTargets(ins.onSuccess, out); collectNavTargets(ins.onError, out) }
                     else -> Unit
                 }
             }

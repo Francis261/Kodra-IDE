@@ -52,9 +52,10 @@ object KodraCompilerPipeline {
         val timings = mutableListOf<StageTiming>()
         val startAll = System.nanoTime()
 
-        // Stage 1: Parse -> AST
+        // Stage 1: Parse -> AST (exclude unit test files under tests/ or *_test.kod)
+        val appFiles = files.filterKeys { !com.kodra.ide.devtools.KodraTestRunner.isTestFile(it) }
         val tParse = System.nanoTime()
-        val program = KodraParser.parseProject(files, bag)
+        val program = KodraParser.parseProject(appFiles, bag)
         val parseMs = (System.nanoTime() - tParse) / 1_000_000L
         timings.add(
             StageTiming(
@@ -86,10 +87,15 @@ object KodraCompilerPipeline {
             )
         }
 
-        // Stage 2: Semantic & Type Check
+        // Stage 2: Semantic & Type Check (+ native extension discovery/validation)
         val tSem = System.nanoTime()
         val errorsBeforeSem = bag.errors.size
-        val symbols = SemanticAnalyzer.analyze(program, bag)
+        val nativeExtensions = com.kodra.ide.core.NativeExtensionParser.discoverAndParse(
+            files = files,
+            diagnostics = bag,
+            projectMinSdk = program.app.minSdk
+        )
+        val symbols = SemanticAnalyzer.analyze(program, bag, nativeExtensions)
         val semMs = (System.nanoTime() - tSem) / 1_000_000L
         val semErrors = bag.errors.size - errorsBeforeSem
         timings.add(

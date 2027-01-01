@@ -570,6 +570,12 @@ fun KodraLivePreviewCanvas(
                     state[ins.targetVar] = loaded
                     emitLog("debug", "KV read: $k -> ${ins.targetVar}")
                 }
+                is IrInstruction.NativeCall -> {
+                    val msg = "Native extension '${ins.extension}.${ins.method}' requires a compiled Android build (not available in live preview)."
+                    emitLog("warn", msg)
+                    val errLocals = locals.toMutableMap().apply { put(ins.errorVar, msg) }
+                    runInstructions(ins.onError, errLocals, depth + 1)
+                }
             }
         }
         outcome

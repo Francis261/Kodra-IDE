@@ -614,7 +614,7 @@ class KodraCompilerTest {
         assertEquals("1.4", spec.SPEC_VERSION)
         assertEquals(35, spec.builtinSignatures.size)
         assertEquals(25, spec.components.size)
-        assertEquals(38, spec.actions.size)
+        assertEquals(39, spec.actions.size)
         assertTrue(docs.sections.isNotEmpty())
         assertTrue(docs.diagnosticsRef.any { it.code == "KDR2070" })
         assertTrue(docs.diagnosticsRef.any { it.code.contains("3013") })

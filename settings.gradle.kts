@@ -25,4 +25,6 @@ dependencyResolutionManagement {
 rootProject.name = "Kodra IDE"
 
 include(":kodra-core")
+include(":kodra-cli")
+include(":kodra-registry")
 include(":app")

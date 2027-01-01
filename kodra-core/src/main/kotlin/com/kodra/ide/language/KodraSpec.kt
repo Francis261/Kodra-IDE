@@ -265,6 +265,7 @@ object KodraSpec {
         ActionSpec("pickMedia", "Opens the zero-permission Android Photo Picker and stores the URI.", listOf("targetVar", "mediaType", "onSuccess"), "{ \"type\": \"pickMedia\", \"targetVar\": \"photoUri\", \"mediaType\": \"image\" }"),
         ActionSpec("storageWrite", "Writes a key/value entry to local app SharedPreferences.", listOf("key", "value"), "{ \"type\": \"storageWrite\", \"key\": \"draft\", \"value\": \"\${note}\" }"),
         ActionSpec("storageRead", "Reads a persisted key from SharedPreferences into targetVar.", listOf("key", "targetVar", "default"), "{ \"type\": \"storageRead\", \"key\": \"draft\", \"targetVar\": \"note\", \"default\": \"\" }"),
+        ActionSpec("nativeCall", "Calls a method declared in a validated .kbind native extension.", listOf("extension", "method", "args", "targetVar", "errorVar", "onSuccess", "onError"), "{ \"type\": \"nativeCall\", \"extension\": \"biometrics\", \"method\": \"authenticate\", \"args\": [\"Unlock\"], \"targetVar\": \"ok\" }"),
         ActionSpec("sequence", "Runs a list of actions in order.", listOf("actions"), "{ \"type\": \"sequence\", \"actions\": [] }")
     )
 

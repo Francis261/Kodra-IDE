@@ -773,6 +773,16 @@ object KodraParser {
                 defaultValue = obj["default"]?.let { parseExprNode(it) },
                 span = obj.span
             )
+            "nativeCall" -> KodraAction.NativeCall(
+                extension = obj.string("extension")?.trim().orEmpty(),
+                method = obj.string("method")?.trim().orEmpty(),
+                args = obj.arr("args")?.elements?.map { parseExprNode(it) } ?: emptyList(),
+                targetVar = obj.string("targetVar") ?: obj.string("var"),
+                errorVar = obj.string("errorVar")?.trim().orEmpty().ifEmpty { "error" },
+                onSuccess = obj.arr("onSuccess")?.elements?.map { parseAction(it, diagnostics) } ?: emptyList(),
+                onError = obj.arr("onError")?.elements?.map { parseAction(it, diagnostics) } ?: emptyList(),
+                span = obj.span
+            )
             "sequence" -> KodraAction.Sequence(
                 actions = obj.arr("actions")?.elements?.map { parseAction(it, diagnostics) } ?: emptyList(),
                 span = obj.span

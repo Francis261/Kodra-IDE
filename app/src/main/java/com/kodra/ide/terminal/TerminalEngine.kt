@@ -70,7 +70,15 @@ class TerminalEngine(
                       kodra info            Show project summary
                       kodra files           Discover .kod/.kmod/.kpkg/.klock files
                       kodra modules         Show target platforms & module build graph
+                      kodra capabilities    Show derived capabilities, permissions & stdlib
+                      kodra extensions      Validate native extension bindings (.kbind)
+                      kodra pkg [cmd]       Manage packages (list|lock|audit|cache)
+                      kodra doctor ios      Check macOS/Xcode availability for iOS builds
+                      kodra export ios      Generate Swift/SwiftUI Xcode project files
                       kodra check [file]    Parse + Semantic + Type check
+                      kodra test            Run project unit tests (tests/*.kod)
+                      kodra report          Build, profiling & capability report
+                      kodra sourcemap       Generate Kodra <-> Kotlin source map
                       kodra migrate [--apply] Preview/copy deprecated .kodra -> .kod
                       kodra ast             Dump formal AST tree
                       kodra ir              Dump typed IR (raw)
@@ -313,6 +321,221 @@ class TerminalEngine(
                                 ok("Formatted $target")
                             }
                         }
+                    }
+                    "capabilities", "caps" -> {
+                        val snap = snapshotProvider()
+                        val ir = snap.optimizedIr ?: snap.rawIr
+                        if (ir == null) {
+                            stderr("No compiled IR available. Run 'kodra check' first.")
+                        } else {
+                            val caps = ir.requiredCapabilities
+                            val perms = ir.requiredPermissions
+                            val prohibited = com.kodra.ide.core.PlatformCapabilityMapper.findProhibitedCreatorProgramPermissions(perms)
+                            val iosMeta = com.kodra.ide.core.PlatformCapabilityMapper.iosMetadataFor(caps)
+                            info("Capabilities (${caps.size}): ${caps.joinToString { it.id }.ifEmpty { "(none)" }}")
+                            info("Android permissions (${perms.size}): ${perms.joinToString().ifEmpty { "(zero-permission app)" }}")
+                            if (prohibited.isNotEmpty()) stderr("Creator Program prohibited: ${prohibited.joinToString()}")
+                            else ok("Creator Program permission audit: CLEAN")
+                            info("iOS frameworks: ${iosMeta.frameworks.joinToString().ifEmpty { "(none)" }}")
+                            info("Available Android stdlib modules (${com.kodra.ide.builder.AndroidStdLibGenerator.CATALOG.size}):")
+                            com.kodra.ide.builder.AndroidStdLibGenerator.CATALOG.forEach { m ->
+                                stdout("  ${m.id} -> ${m.fileName} (${m.capability.id})")
+                            }
+                        }
+                    }
+                    "extensions", "bindings" -> {
+                        val files = fileManager.readAllSourceFiles(projectId)
+                        val snap = snapshotProvider()
+                        val minSdk = snap.optimizedIr?.minSdk ?: snap.program?.app?.minSdk ?: 24
+                        val extDiag = com.kodra.ide.compiler.diagnostics.DiagnosticBag()
+                        val exts = com.kodra.ide.core.NativeExtensionParser.discoverAndParse(files, extDiag, minSdk)
+                        if (exts.isEmpty() && !extDiag.hasErrors) {
+                            info("No native extension manifests (.kbind / extensions/*.json) found.")
+                        } else {
+                            info("Discovered ${exts.size} native extension(s):")
+                            exts.forEach { e ->
+                                stdout("  ${e.name}@${e.version} [${e.platform.id}] -> ${e.entryClass} (${e.methods.size} method(s), ${e.dependencies.size} dep(s))")
+                            }
+                            extDiag.all.forEach { d ->
+                                if (d.severity == com.kodra.ide.compiler.diagnostics.DiagnosticSeverity.ERROR) stderr(d.formatLine())
+                                else info(d.formatLine())
+                            }
+                            if (!extDiag.hasErrors) ok("All native extension bindings passed validation.")
+                        }
+                    }
+                    "pkg", "packages" -> {
+                        val pkgCmd = subArgs.firstOrNull()?.lowercase() ?: "list"
+                        val files = fileManager.readAllSourceFiles(projectId)
+                        val diag = com.kodra.ide.compiler.diagnostics.DiagnosticBag()
+                        val localProvider = com.kodra.ide.packages.LocalPackageDirectoryProvider.fromProjectFiles(files, diag)
+                        val lockRaw = files["kodra.lock"]
+                        val existingLock = lockRaw?.let { com.kodra.ide.packages.KodraLockfileCodec.parse(it, diag) }
+
+                        when (pkgCmd) {
+                            "list", "ls" -> {
+                                val manifestRaw = files["kodra.json"]
+                                val manifest = manifestRaw?.let {
+                                    com.kodra.ide.packages.KodraPackageManifestParser.parse("kodra.json", it, diag)
+                                }
+                                val deps = manifest?.dependencies.orEmpty()
+                                if (deps.isEmpty()) {
+                                    info("No package dependencies declared in kodra.json.")
+                                } else {
+                                    info("Declared dependencies (${deps.size}):")
+                                    deps.forEach { d ->
+                                        val lockedVer = existingLock?.packages?.get(d.name)?.version ?: "unlocked"
+                                        stdout("  ${d.name} ${d.versionConstraint} [${d.source.formatSpec()}] -> $lockedVer")
+                                    }
+                                }
+                                if (existingLock != null) {
+                                    info("Locked packages (${existingLock.packages.size}): ${existingLock.packages.keys.joinToString()}")
+                                }
+                            }
+                            "lock", "install" -> {
+                                val manifestRaw = files["kodra.json"]
+                                if (manifestRaw == null) {
+                                    stderr("No kodra.json found in project.")
+                                } else {
+                                    val manifest = com.kodra.ide.packages.KodraPackageManifestParser.parse("kodra.json", manifestRaw, diag)
+                                    val deps = manifest?.dependencies.orEmpty()
+                                    if (deps.isEmpty()) {
+                                        info("No dependencies to resolve.")
+                                    } else {
+                                        val res = com.kodra.ide.packages.DependencyResolver.resolve(
+                                            rootDependencies = deps,
+                                            providers = listOf(localProvider),
+                                            diagnostics = diag,
+                                            targetPlatforms = manifest?.platforms ?: setOf(com.kodra.ide.core.KodraPlatform.ANDROID),
+                                            existingLockfile = existingLock
+                                        )
+                                        diag.all.forEach { d ->
+                                            if (d.severity == com.kodra.ide.compiler.diagnostics.DiagnosticSeverity.ERROR) stderr(d.formatLine())
+                                            else info(d.formatLine())
+                                        }
+                                        val lock = res.lockfile
+                                        if (res.success && lock != null) {
+                                            fileManager.writeFile(projectId, "kodra.lock", com.kodra.ide.packages.KodraLockfileCodec.toJson(lock))
+                                            ok("Resolved ${res.resolved.size} package(s) and wrote kodra.lock.")
+                                        } else {
+                                            stderr("Package resolution failed. Note: remote registry packages.kodra.dev is scheduled for Phase 7; use local packages under packages/.")
+                                        }
+                                    }
+                                }
+                            }
+                            "audit" -> {
+                                if (existingLock == null || existingLock.packages.isEmpty()) {
+                                    info("No locked packages in kodra.lock to audit.")
+                                } else {
+                                    val records = existingLock.packages.values.map { rec ->
+                                        val caps = rec.capabilities.mapNotNull { id ->
+                                            com.kodra.ide.core.PlatformCapability.entries.firstOrNull { it.id == id }
+                                        }.toSet()
+                                        com.kodra.ide.packages.ResolvedPackage(
+                                            name = rec.name,
+                                            version = com.kodra.ide.packages.SemVer.parse(rec.version) ?: com.kodra.ide.packages.SemVer(0, 0, 0),
+                                            source = rec.source,
+                                            integrity = rec.integrity,
+                                            resolvedFrom = rec.resolvedFrom,
+                                            capabilities = caps,
+                                            platforms = setOf(com.kodra.ide.core.KodraPlatform.ANDROID),
+                                            dependencies = emptyList(),
+                                            deprecatedNotice = null,
+                                            publisherVerified = rec.name.startsWith("kodra:")
+                                        )
+                                    }
+                                    com.kodra.ide.packages.PackageSecurityAuditor.audit(records, diag)
+                                    diag.all.forEach { d ->
+                                        if (d.severity == com.kodra.ide.compiler.diagnostics.DiagnosticSeverity.ERROR) stderr(d.formatLine())
+                                        else info(d.formatLine())
+                                    }
+                                    if (!diag.hasErrors) ok("Package security audit passed for ${records.size} locked package(s).")
+                                }
+                            }
+                            "cache" -> {
+                                val cacheDir = java.io.File(fileManager.exportsRoot.parentFile, "kodra_pkg_cache")
+                                val cache = com.kodra.ide.packages.KodraPackageCache(cacheDir)
+                                val entries = cache.listCached()
+                                if (entries.isEmpty()) {
+                                    info("Local package cache is empty (${cacheDir.name}).")
+                                } else {
+                                    info("Cached packages (${entries.size}):")
+                                    entries.forEach { (n, v) ->
+                                        val st = cache.checkIntegrity(n, v)
+                                        stdout("  $n@$v -> ${st.status} (${st.sizeBytes} bytes)")
+                                    }
+                                }
+                            }
+                            "add" -> {
+                                val spec = subArgs.getOrNull(1)
+                                if (spec.isNullOrBlank()) {
+                                    stderr("Usage: kodra pkg add <name|github:owner/repo|./local-package>")
+                                } else {
+                                    val src = com.kodra.ide.packages.PackageSource.parse(spec)
+                                    if (src == null) stderr("Invalid or unsafe package source '$spec'.")
+                                    else info("Parsed package source: ${src.formatSpec()}. Place local packages under packages/ or set KODRA_REGISTRY_URL to resolve via 'kodra pkg lock'.")
+                                }
+                            }
+                            else -> stderr("Unknown pkg command '$pkgCmd'. Try: list, lock, audit, cache, add.")
+                        }
+                    }
+                    "doctor" -> {
+                        val target = subArgs.firstOrNull()?.lowercase() ?: "ios"
+                        when (target) {
+                            "ios" -> {
+                                val status = com.kodra.ide.builder.ios.IosHostToolchainDetector.detect()
+                                info("Host OS: ${status.hostOs}")
+                                info("Swift/SwiftUI project export: READY")
+                                info("Native .app/.ipa compile & signing: ${if (status.canCompileAndSignIpa) "READY (${status.xcodeVersion})" else "UNAVAILABLE"}")
+                                if (status.canCompileAndSignIpa) ok(status.summary) else stderr(status.summary)
+                            }
+                            else -> info("Supported doctor targets: ios")
+                        }
+                    }
+                    "export" -> {
+                        val target = subArgs.firstOrNull()?.lowercase().orEmpty()
+                        if (target != "ios") {
+                            stderr("Usage: kodra export ios")
+                        } else {
+                            val snap = snapshotProvider()
+                            val ir = snap.optimizedIr ?: snap.rawIr
+                            if (ir == null) {
+                                stderr("No compiled IR available. Run 'kodra check' first.")
+                            } else {
+                                val files = fileManager.readAllSourceFiles(projectId)
+                                val extDiag = com.kodra.ide.compiler.diagnostics.DiagnosticBag()
+                                val iosExts = com.kodra.ide.core.NativeExtensionParser.discoverAndParse(files, extDiag, ir.minSdk)
+                                    .filter { it.platform == com.kodra.ide.core.KodraPlatform.IOS }
+                                val iosFiles = com.kodra.ide.builder.ios.IosSwiftUiGenerator.generateProject(ir, extensions = iosExts)
+                                val exportBase = "exports/ios"
+                                iosFiles.forEach { (rel, content) ->
+                                    fileManager.writeFile(projectId, "$exportBase/$rel", content)
+                                }
+                                ok("Exported ${iosFiles.size} Swift/SwiftUI file(s) to $exportBase/.")
+                                val status = com.kodra.ide.builder.ios.IosHostToolchainDetector.detect(probeXcode = false)
+                                if (!status.canCompileAndSignIpa) {
+                                    info("Note: Compiling/signing .ipa requires macOS + Xcode (open project.yml with XcodeGen on macOS).")
+                                }
+                            }
+                        }
+                    }
+                    "test" -> {
+                        val files = fileManager.readAllSourceFiles(projectId)
+                        val res = com.kodra.ide.devtools.KodraTestRunner.runProjectTests(files)
+                        if (res.success) ok(res.formatText()) else stderr(res.formatText())
+                    }
+                    "report" -> {
+                        val files = fileManager.readAllSourceFiles(projectId)
+                        val snap = snapshotProvider()
+                        val sm = com.kodra.ide.devtools.KodraSourceMapBuilder.build(files, snap)
+                        val report = com.kodra.ide.devtools.KodraBuildReport.fromSnapshot(snap, sm)
+                        if (report.success) ok(report.formatText()) else stderr(report.formatText())
+                    }
+                    "sourcemap" -> {
+                        val files = fileManager.readAllSourceFiles(projectId)
+                        val snap = snapshotProvider()
+                        val sm = com.kodra.ide.devtools.KodraSourceMapBuilder.build(files, snap)
+                        fileManager.writeFile(projectId, "build/sourcemap.json", sm.toJson())
+                        ok("Wrote ${sm.entries.size} source mapping(s) to build/sourcemap.json.")
                     }
                     "build" -> {
                         val isRelease = subArgs.any { it == "--release" || it == "release" }

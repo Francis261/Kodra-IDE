@@ -519,6 +519,19 @@ sealed class KodraAction(open val span: SourceSpan) {
         override fun describe(): String = "storageRead(${key.describe()} -> $targetVar)"
     }
 
+    data class NativeCall(
+        val extension: String,
+        val method: String,
+        val args: List<KodraExpr> = emptyList(),
+        val targetVar: String? = null,
+        val errorVar: String = "error",
+        val onSuccess: List<KodraAction> = emptyList(),
+        val onError: List<KodraAction> = emptyList(),
+        override val span: SourceSpan
+    ) : KodraAction(span) {
+        override fun describe(): String = "nativeCall($extension.$method)"
+    }
+
     data class Sequence(val actions: List<KodraAction>, override val span: SourceSpan) : KodraAction(span) {
         override fun describe(): String = "seq(${actions.size})"
     }

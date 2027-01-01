@@ -53,7 +53,7 @@ object KodraLangSemanticAnalyzer {
         "Badge", "Spacer", "Divider", "Progress", "List", "Grid", "Chip", "Snackbar",
         "BottomSheet", "Image", "Icon", "Slider", "Checkbox", "Radio", "Dropdown", "Tabs",
         "toast", "alert", "showAlert", "navigate", "back", "log", "haptic",
-        "clipboardCopy", "share", "storageWrite", "storageRead", "len", "print",
+        "clipboardCopy", "share", "storageWrite", "storageRead", "nativeCall", "len", "print",
         "join", "slice", "filter", "map", "reduce", "reverse", "sortBy", "abs", "min", "max", "round",
         "toString", "toInt", "toDouble", "Error", "Exception"
     )

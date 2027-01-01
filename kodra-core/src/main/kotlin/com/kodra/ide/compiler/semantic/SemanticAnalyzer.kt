@@ -9,6 +9,8 @@ import com.kodra.ide.compiler.ast.KodraProgram
 import com.kodra.ide.compiler.ast.KodraType
 import com.kodra.ide.compiler.diagnostics.CompilerStage
 import com.kodra.ide.compiler.diagnostics.DiagnosticBag
+import com.kodra.ide.core.NativeExtensionManifest
+import com.kodra.ide.core.NativeExtensionValidator
 import com.kodra.ide.language.KodraSpec
 
 data class SymbolTable(
@@ -20,7 +22,8 @@ data class SymbolTable(
     val functionReturns: Map<String, KodraType> = emptyMap(),
     val models: Map<String, List<KodraModelField>> = emptyMap(),
     val enums: Map<String, List<String>> = emptyMap(),
-    val stateGenericArgs: Map<String, String> = emptyMap()
+    val stateGenericArgs: Map<String, String> = emptyMap(),
+    val nativeExtensions: List<NativeExtensionManifest> = emptyList()
 )
 
 /**
@@ -31,7 +34,11 @@ object SemanticAnalyzer {
     private val PACKAGE_REGEX = Regex("^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$")
     private val IDENT_REGEX = Regex("^[a-zA-Z_][a-zA-Z0-9_]*$")
 
-    fun analyze(program: KodraProgram, diagnostics: DiagnosticBag): SymbolTable {
+    fun analyze(
+        program: KodraProgram,
+        diagnostics: DiagnosticBag,
+        nativeExtensions: List<NativeExtensionManifest> = emptyList()
+    ): SymbolTable {
         // 1. App config checks
         if (program.app.name.isBlank()) {
             diagnostics.error("KDR2001", CompilerStage.SEMANTIC, "App name must not be blank.", program.app.span)
@@ -278,7 +285,8 @@ object SemanticAnalyzer {
             functionReturns = functionReturns,
             models = modelNames,
             enums = enumNames,
-            stateGenericArgs = stateGenericArgs
+            stateGenericArgs = stateGenericArgs,
+            nativeExtensions = nativeExtensions
         )
 
         // Check app start lifecycle hook
@@ -769,6 +777,32 @@ object SemanticAnalyzer {
                     usedState.add(action.targetVar)
                 }
                 action.defaultValue?.let { typeOf(it, scope, usedState, diagnostics, symbols, calledFunctions) }
+            }
+            is KodraAction.NativeCall -> {
+                action.args.forEach { typeOf(it, scope, usedState, diagnostics, symbols, calledFunctions) }
+                if (action.extension.isBlank() || action.method.isBlank()) {
+                    diagnostics.error("KDR1413", CompilerStage.SEMANTIC, "nativeCall requires non-empty 'extension' and 'method' names.", action.span)
+                } else {
+                    NativeExtensionValidator.validateInvocation(
+                        extensions = symbols.nativeExtensions,
+                        extensionName = action.extension,
+                        methodName = action.method,
+                        argCount = action.args.size,
+                        span = action.span,
+                        diagnostics = diagnostics
+                    )
+                }
+                val okScope = scope.toMutableMap().apply { put("result", KodraType.ANY) }
+                action.targetVar?.let { tv ->
+                    if (tv !in symbols.stateTypes) {
+                        diagnostics.error("KDR2051", CompilerStage.SEMANTIC, "nativeCall targetVar '$tv' is not declared in state.", action.span)
+                    } else {
+                        usedState.add(tv)
+                    }
+                }
+                action.onSuccess.forEach { checkAction(it, symbols, okScope, usedState, referencedScreens, calledFunctions, diagnostics, loopDepth, currentReturnType) }
+                val errScope = scope.toMutableMap().apply { put(action.errorVar, KodraType.STRING) }
+                action.onError.forEach { checkAction(it, symbols, errScope, usedState, referencedScreens, calledFunctions, diagnostics, loopDepth, currentReturnType) }
             }
             is KodraAction.Sequence -> {
                 action.actions.forEach { checkAction(it, symbols, scope, usedState, referencedScreens, calledFunctions, diagnostics, loopDepth, currentReturnType) }

@@ -326,6 +326,12 @@ object KodraLangLowering {
                 "haptic" -> KodraAction.Haptic((args.firstOrNull() as? KodraExpr.StringLit)?.value ?: "light", expr.span)
                 "clipboardCopy" -> KodraAction.ClipboardCopy(args.firstOrNull() ?: KodraExpr.StringLit("", expr.span), expr.span)
                 "share" -> KodraAction.Share(args.firstOrNull() ?: KodraExpr.StringLit("", expr.span), span = expr.span)
+                "nativeCall" -> KodraAction.NativeCall(
+                    extension = (args.getOrNull(0) as? KodraExpr.StringLit)?.value?.trim().orEmpty(),
+                    method = (args.getOrNull(1) as? KodraExpr.StringLit)?.value?.trim().orEmpty(),
+                    args = if (args.size > 2) args.drop(2) else emptyList(),
+                    span = expr.span
+                )
                 else -> KodraAction.CallFunction(name, args, expr.span)
             }
         }

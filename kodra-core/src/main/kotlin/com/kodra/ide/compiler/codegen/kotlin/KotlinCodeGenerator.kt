@@ -872,6 +872,26 @@ object KotlinCodeGenerator {
                 val def = ins.defaultValue?.let { emitAsString(it, prefix, locals, userFnNames) } ?: "\"\""
                 sb.appendLine("${indent}$upd { it.copy(${ins.targetVar} = ${target}storageRead(${emitAsString(ins.key, prefix, locals, userFnNames)}, $def)) }")
             }
+            is IrInstruction.NativeCall -> {
+                val bridgeClass = ins.extension
+                    .split(Regex("[^A-Za-z0-9]+"))
+                    .filter { it.isNotBlank() }
+                    .joinToString("") { part -> part.replaceFirstChar { it.uppercaseChar() } }
+                    .ifBlank { "Extension" } + "Bridge"
+                val methodFn = ins.method.replace(Regex("[^A-Za-z0-9_]"), "_").ifBlank { "invoke" }
+                val argsCode = ins.args.joinToString(", ") { emitExpr(it, prefix, locals, userFnNames) }
+                val varName = "nativeRes_${ins.extension.replace(Regex("[^A-Za-z0-9_]"), "_")}"
+                sb.appendLine("${indent}val $varName = nativeext.$bridgeClass(context).$methodFn($argsCode)")
+                sb.appendLine("${indent}$varName.onSuccess { result ->")
+                ins.targetVar?.let { tv ->
+                    sb.appendLine("${indent}    $upd { it.copy($tv = result.toString()) }")
+                }
+                ins.onSuccess.forEach { emitInstruction(it, "$indent    ", sb, prefix, locals + "result", inFunction, userFnNames) }
+                sb.appendLine("${indent}}.onFailure { err ->")
+                sb.appendLine("${indent}    val ${ins.errorVar} = err.message ?: \"Native extension call failed\"")
+                ins.onError.forEach { emitInstruction(it, "$indent    ", sb, prefix, locals + ins.errorVar, inFunction, userFnNames) }
+                sb.appendLine("${indent}}")
+            }
         }
     }
 

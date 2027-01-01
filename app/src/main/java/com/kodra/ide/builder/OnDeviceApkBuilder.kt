@@ -11,7 +11,13 @@ import com.android.tools.r8.OutputMode
 import com.android.tools.r8.R8
 import com.android.tools.r8.R8Command
 import com.kodra.ide.compiler.KodraCompilerPipeline
+import com.kodra.ide.compiler.diagnostics.DiagnosticBag
 import com.kodra.ide.compiler.ir.IrApp
+import com.kodra.ide.core.KodraPlatform
+import com.kodra.ide.core.NativeExtensionCodeGenerator
+import com.kodra.ide.core.NativeExtensionManifest
+import com.kodra.ide.core.NativeExtensionParser
+import com.kodra.ide.core.NativeExtensionValidator
 import com.kodra.ide.project.ProjectFileManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -243,6 +249,23 @@ class OnDeviceApkBuildProvider(
             """.trimIndent()
             generatedRes.putAll(AndroidIconAndSplashGenerator.generate(ir))
 
+            val extDiag = DiagnosticBag()
+            val androidExtensions = NativeExtensionParser.discoverAndParse(request.files, extDiag, ir.minSdk)
+                .filter { it.platform == KodraPlatform.ANDROID }
+            if (extDiag.hasErrors) {
+                extDiag.all.forEach { logs.add("  ${it.formatLine()}") }
+                error("Native extension validation failed with ${extDiag.errors.size} error(s).")
+            }
+            if (androidExtensions.isNotEmpty()) {
+                generatedRes.putAll(NativeExtensionCodeGenerator.generateResourceOverrides(androidExtensions))
+                logs.add("  [Extensions] Validated ${androidExtensions.size} Android native binding(s).")
+            }
+            val resDiag = DiagnosticBag()
+            if (!AndroidResourceValidator.validate(generatedRes, resDiag)) {
+                resDiag.all.forEach { logs.add("  ${it.formatLine()}") }
+                error("Android resource validation failed with ${resDiag.errors.size} error(s).")
+            }
+
             val safeName = request.projectName.replace(Regex("[^a-zA-Z0-9_-]"), "_").lowercase().ifBlank { "kodra_app" }
             val signedApk = File(fileManager.exportsRoot, "${safeName}_${request.buildType.name.lowercase()}.apk")
             val projectCacheDir = File(context.cacheDir, "kodra_build_cache/${safeName}_${request.buildType.name.lowercase()}").apply { mkdirs() }
@@ -282,7 +305,7 @@ class OnDeviceApkBuildProvider(
             }
 
             val manifestFile = File(workDir, "AndroidManifest.xml").apply {
-                writeText(buildManifestXml(ir), Charsets.UTF_8)
+                writeText(buildManifestXml(ir, androidExtensions), Charsets.UTF_8)
             }
             generatedRes.forEach { (resPath, xml) ->
                 val outFile = File(workDir, resPath)
@@ -603,11 +626,39 @@ class OnDeviceApkBuildProvider(
         return key to certs
     }
 
-    private fun buildManifestXml(ir: IrApp): String {
-        val permsXml = ir.requiredPermissions.joinToString("\n") { perm ->
+    private fun buildManifestXml(
+        ir: IrApp,
+        extensions: List<NativeExtensionManifest> = emptyList()
+    ): String {
+        val mergedPermissions = (ir.requiredPermissions + NativeExtensionValidator.collectAndroidPermissions(extensions))
+            .distinct()
+            .sorted()
+        val permsXml = mergedPermissions.joinToString("\n") { perm ->
             "    <uses-permission android:name=\"$perm\" />"
         }
         val permsBlock = if (permsXml.isNotEmpty()) "$permsXml\n" else ""
+        val queriesPkgs = extensions.flatMap { it.androidManifest.queriesPackages }.distinct().sorted()
+        val queriesBlock = if (queriesPkgs.isNotEmpty()) {
+            buildString {
+                appendLine("    <queries>")
+                queriesPkgs.forEach { p -> appendLine("        <package android:name=\"${escapeXml(p)}\" />") }
+                appendLine("    </queries>")
+            }
+        } else ""
+        val metaDataBlock = extensions
+            .flatMap { it.androidManifest.metaData }
+            .distinctBy { it.name }
+            .joinToString("\n") { m ->
+                "        <meta-data android:name=\"${escapeXml(m.name)}\" android:value=\"${escapeXml(m.value)}\" />"
+            }
+            .let { if (it.isNotEmpty()) "\n$it" else "" }
+        val componentBlock = extensions
+            .flatMap { it.androidManifest.components }
+            .joinToString("\n") { c ->
+                val permAttr = c.permission?.let { " android:permission=\"${escapeXml(it)}\"" }.orEmpty()
+                "        <${c.kind} android:name=\"${escapeXml(c.className)}\" android:exported=\"${c.exported}\"$permAttr />"
+            }
+            .let { if (it.isNotEmpty()) "\n$it" else "" }
         return """
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
@@ -615,13 +666,13 @@ class OnDeviceApkBuildProvider(
     android:versionCode="${ir.versionCode}"
     android:versionName="${ir.versionName}">
     <uses-sdk android:minSdkVersion="${ir.minSdk.coerceAtLeast(24)}" android:targetSdkVersion="35" />
-${permsBlock}    <application
+${permsBlock}${queriesBlock}    <application
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
         android:allowBackup="true"
         android:supportsRtl="true"
-        android:theme="@style/KodraTheme">
+        android:theme="@style/KodraTheme">$metaDataBlock$componentBlock
         <activity
             android:name=".MainActivity"
             android:exported="true">
