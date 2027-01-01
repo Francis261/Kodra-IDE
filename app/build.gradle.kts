@@ -9,11 +9,11 @@ plugins {
 }
 
 android {
-  namespace = "com.example"
+  namespace = "com.kodra.ide"
   compileSdk { version = release(37) { minorApiLevel = 0 } }
 
   defaultConfig {
-    applicationId = "com.aistudio.kodraide.kxmrvq"
+    applicationId = "com.kodra.ide"
     minSdk = 24
     targetSdk = 37
     versionCode = 1
