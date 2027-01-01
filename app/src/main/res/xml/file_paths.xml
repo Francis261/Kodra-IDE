@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <files-path name="kodra_exports" path="kodra_exports/" />
+    <files-path name="kodra_projects" path="kodra_projects/" />
+    <cache-path name="kodra_cache" path="/" />
+</paths>

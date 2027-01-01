@@ -1,0 +1,6 @@
+{
+  "name": "Kodra IDE",
+  "description": "Native Android development environment and compiler for the Kodra JSON-based programming language.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
