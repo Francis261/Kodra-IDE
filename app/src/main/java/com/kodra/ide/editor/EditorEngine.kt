@@ -377,6 +377,7 @@ object KodraSyntaxHighlighter {
                 }
                 lower.endsWith(".kodra") || lower.endsWith(".kmod") || lower.endsWith(".klock") ||
                     lower.endsWith("kodra.lock") || lower.endsWith(".json") -> highlightJson(text, theme)
+                lower.endsWith(".toml") -> highlightToml(text, theme)
                 lower.endsWith(".kt") || lower.endsWith(".kts") -> highlightKotlin(text, theme)
                 lower.endsWith(".xml") -> highlightXml(text, theme)
                 lower.endsWith(".properties") -> highlightProperties(text, theme)
@@ -483,6 +484,7 @@ object KodraSyntaxHighlighter {
                 KodraTokenKind.AS, KodraTokenKind.MODULE, KodraTokenKind.PUB, KodraTokenKind.PRIVATE,
                 KodraTokenKind.INTERNAL, KodraTokenKind.OVERRIDE, KodraTokenKind.EXTENDS, KodraTokenKind.IMPLEMENTS,
                 KodraTokenKind.PLATFORM, KodraTokenKind.SCREEN, KodraTokenKind.STATE, KodraTokenKind.COMPONENT,
+                KodraTokenKind.APP, KodraTokenKind.NAVIGATION, KodraTokenKind.START, KodraTokenKind.COMPUTED,
                 KodraTokenKind.IF, KodraTokenKind.ELSE, KodraTokenKind.MATCH, KodraTokenKind.SWITCH,
                 KodraTokenKind.CASE, KodraTokenKind.DEFAULT, KodraTokenKind.FOR, KodraTokenKind.IN,
                 KodraTokenKind.WHILE, KodraTokenKind.REPEAT, KodraTokenKind.BREAK, KodraTokenKind.CONTINUE,
@@ -492,6 +494,27 @@ object KodraSyntaxHighlighter {
                 else -> null
             }
             if (style != null) addStyle(style, start, end)
+        }
+    }
+
+    private fun AnnotatedString.Builder.highlightToml(text: String, theme: EditorSyntaxTheme) {
+        Regex("""^\s*\[\[?[A-Za-z0-9_.-]+\]?\]""", RegexOption.MULTILINE).findAll(text).forEach {
+            addStyle(SpanStyle(color = theme.typeName, fontWeight = FontWeight.Bold), it.range.first, it.range.last + 1)
+        }
+        Regex("""^\s*[A-Za-z0-9_.-]+(?=\s*=)""", RegexOption.MULTILINE).findAll(text).forEach {
+            addStyle(SpanStyle(color = theme.key), it.range.first, it.range.last + 1)
+        }
+        JSON_NUMBER_REGEX.findAll(text).forEach {
+            addStyle(SpanStyle(color = theme.number), it.range.first, it.range.last + 1)
+        }
+        Regex("""\b(true|false)\b""").findAll(text).forEach {
+            addStyle(SpanStyle(color = theme.booleanNull, fontWeight = FontWeight.Medium), it.range.first, it.range.last + 1)
+        }
+        JSON_STRING_REGEX.findAll(text).forEach {
+            addStyle(SpanStyle(color = theme.string), it.range.first, it.range.last + 1)
+        }
+        Regex("""#.*""").findAll(text).forEach {
+            addStyle(SpanStyle(color = theme.comment, fontStyle = FontStyle.Italic), it.range.first, it.range.last + 1)
         }
     }
 

@@ -323,6 +323,10 @@ object KotlinCodeGenerator {
         appendLine("    }")
         appendLine("}")
         appendLine()
+        val mutableSlots = ir.stateSlots.filter { !it.isComputed }
+        val computedSlots = ir.stateSlots.filter { it.isComputed }
+        val computedNames = computedSlots.map { it.name }.toSet()
+        val asyncFnNames = ir.functions.filter { it.isAsync }.map { it.name }.toSet()
         appendLine("data class AppUiState(")
         appendLine("    val currentScreen: String = \"${ir.startScreen}\",")
         appendLine("    val backStack: List<String> = emptyList(),")
@@ -331,14 +335,25 @@ object KotlinCodeGenerator {
         appendLine("    val hapticTrigger: String? = null,")
         appendLine("    val pickMediaRequest: MediaPickRequest? = null,")
         appendLine("    val clipboardPayload: String? = null,")
-        appendLine("    val sharePayload: Pair<String, String>? = null,")
-        ir.stateSlots.forEachIndexed { idx, slot ->
-            val comma = if (idx < ir.stateSlots.lastIndex) "," else ""
+        val shareComma = if (mutableSlots.isNotEmpty()) "," else ""
+        appendLine("    val sharePayload: Pair<String, String>? = null$shareComma")
+        mutableSlots.forEachIndexed { idx, slot ->
+            val comma = if (idx < mutableSlots.lastIndex) "," else ""
             val ktType = kotlinTypeFor(slot.type, slot.nullable)
             val initExpr = emitInitialForType(slot.initial, slot.type)
             appendLine("    val ${slot.name}: $ktType = $initExpr$comma")
         }
-        appendLine(")")
+        if (computedSlots.isEmpty()) {
+            appendLine(")")
+        } else {
+            appendLine(") {")
+            computedSlots.forEach { slot ->
+                val ktType = kotlinTypeFor(slot.type, slot.nullable)
+                val bodyExpr = emitExpr(slot.initial, prefix = "this.", locals = emptySet())
+                appendLine("    val ${slot.name}: $ktType get() = $bodyExpr")
+            }
+            appendLine("}")
+        }
         appendLine()
         val userFnNames = ir.functions.map { it.name }.toSet()
         appendLine("class AppViewModel : ViewModel() {")
@@ -361,7 +376,7 @@ object KotlinCodeGenerator {
         appendLine("        appContext?.getSharedPreferences(\"kodra_kv\", Context.MODE_PRIVATE)?.getString(key, defaultVal) ?: defaultVal")
         appendLine()
         appendLine("    fun onAppStart() {")
-        ir.onAppStart.forEach { emitInstruction(it, "        ", this, prefix = "_state.value.", locals = emptySet(), inFunction = true, userFnNames = userFnNames) }
+        ir.onAppStart.forEach { emitInstruction(it, "        ", this, prefix = "_state.value.", locals = emptySet(), inFunction = true, userFnNames = userFnNames, asyncFnNames = asyncFnNames, computedNames = computedNames) }
         appendLine("    }")
         appendLine()
         appendLine("    fun navigate(screenId: String) {")
@@ -429,6 +444,8 @@ object KotlinCodeGenerator {
         appendLine()
         appendLine("    fun resetState() { _state.value = AppUiState(currentScreen = _state.value.currentScreen) }")
         appendLine()
+        appendLine("    fun launchAsync(block: suspend () -> Unit) { viewModelScope.launch { block() } }")
+        appendLine()
         appendLine("    fun update(transform: (AppUiState) -> AppUiState) { _state.update(transform) }")
         ir.functions.forEach { fn ->
             val paramsStr = fn.params.joinToString(", ") { p ->
@@ -436,9 +453,10 @@ object KotlinCodeGenerator {
             }
             val retSuffix = if (fn.returnType != KodraType.VOID && fn.returnType != KodraType.UNKNOWN) ": ${kotlinTypeFor(fn.returnType, false)}" else ""
             val locals = fn.params.map { it.name }.toSet()
+            val suspendKw = if (fn.isAsync) "suspend " else ""
             appendLine()
-            appendLine("    fun ${sanitizeId(fn.name)}($paramsStr)$retSuffix {")
-            fn.instructions.forEach { emitInstruction(it, "        ", this, prefix = "_state.value.", locals = locals, inFunction = true, userFnNames = userFnNames) }
+            appendLine("    ${suspendKw}fun ${sanitizeId(fn.name)}($paramsStr)$retSuffix {")
+            fn.instructions.forEach { emitInstruction(it, "        ", this, prefix = "_state.value.", locals = locals, inFunction = true, userFnNames = userFnNames, asyncFnNames = asyncFnNames, computedNames = computedNames, inSuspend = fn.isAsync) }
             if (fn.returnType != KodraType.VOID && fn.returnType != KodraType.UNKNOWN && fn.instructions.lastOrNull() !is IrInstruction.Return) {
                 val fallback = when (fn.returnType) {
                     KodraType.STRING -> "\"\""
@@ -463,7 +481,11 @@ object KotlinCodeGenerator {
         appendLine("package ${ir.packageName}.ui.screens")
         appendLine()
         val userFnNames = ir.functions.map { it.name }.toSet()
+        val asyncFnNames = ir.functions.filter { it.isAsync }.map { it.name }.toSet()
+        val computedNames = ir.stateSlots.filter { it.isComputed }.map { it.name }.toSet()
+        val hasCanvas = screen.widgets.any { containsWidgetKind(it, "canvas") }
         appendLine("import androidx.compose.foundation.background")
+        if (hasCanvas) appendLine("import androidx.compose.foundation.Canvas")
         appendLine("import androidx.compose.foundation.clickable")
         appendLine("import androidx.compose.foundation.layout.*")
         appendLine("import androidx.compose.foundation.rememberScrollState")
@@ -472,6 +494,15 @@ object KotlinCodeGenerator {
         appendLine("import androidx.compose.runtime.*")
         appendLine("import androidx.compose.ui.Alignment")
         appendLine("import androidx.compose.ui.Modifier")
+        if (hasCanvas) {
+            appendLine("import androidx.compose.ui.geometry.Offset")
+            appendLine("import androidx.compose.ui.geometry.Size")
+            appendLine("import androidx.compose.ui.graphics.Path")
+            appendLine("import androidx.compose.ui.graphics.drawscope.Stroke")
+            appendLine("import kotlin.math.cos")
+            appendLine("import kotlin.math.sin")
+            appendLine("import kotlin.math.tan")
+        }
         appendLine("import androidx.compose.ui.graphics.Color")
         appendLine("import androidx.compose.ui.unit.dp")
         appendLine("import androidx.compose.ui.unit.sp")
@@ -487,13 +518,13 @@ object KotlinCodeGenerator {
         appendLine(") {")
         if (screen.onScreenEnter.isNotEmpty()) {
             appendLine("    LaunchedEffect(Unit) {")
-            screen.onScreenEnter.forEach { emitInstruction(it, "        ", this, prefix = "state.", locals = emptySet(), inFunction = false, userFnNames = userFnNames) }
+            screen.onScreenEnter.forEach { emitInstruction(it, "        ", this, prefix = "state.", locals = emptySet(), inFunction = false, userFnNames = userFnNames, asyncFnNames = asyncFnNames, computedNames = computedNames) }
             appendLine("    }")
         }
         if (screen.onScreenExit.isNotEmpty()) {
             appendLine("    DisposableEffect(Unit) {")
             appendLine("        onDispose {")
-            screen.onScreenExit.forEach { emitInstruction(it, "            ", this, prefix = "state.", locals = emptySet(), inFunction = false, userFnNames = userFnNames) }
+            screen.onScreenExit.forEach { emitInstruction(it, "            ", this, prefix = "state.", locals = emptySet(), inFunction = false, userFnNames = userFnNames, asyncFnNames = asyncFnNames, computedNames = computedNames) }
             appendLine("        }")
             appendLine("    }")
         }
@@ -507,12 +538,22 @@ object KotlinCodeGenerator {
         appendLine("            .padding(${screen.paddingDp}.dp),")
         appendLine("        verticalArrangement = Arrangement.spacedBy(12.dp)")
         appendLine("    ) {")
-        screen.widgets.forEach { w -> emitWidget(w, "        ", this, userFnNames) }
+        screen.widgets.forEach { w -> emitWidget(w, "        ", this, userFnNames, asyncFnNames, computedNames) }
         appendLine("    }")
         appendLine("}")
     }
 
-    private fun emitWidget(w: IrWidget, indent: String, sb: StringBuilder, userFnNames: Set<String> = emptySet()) {
+    private fun containsWidgetKind(w: IrWidget, kind: String): Boolean =
+        w.kind.equals(kind, ignoreCase = true) || w.children.any { containsWidgetKind(it, kind) }
+
+    private fun emitWidget(
+        w: IrWidget,
+        indent: String,
+        sb: StringBuilder,
+        userFnNames: Set<String> = emptySet(),
+        asyncFnNames: Set<String> = emptySet(),
+        computedNames: Set<String> = emptySet()
+    ) {
         val wrapped = w.visibleIf != null
         val innerIndent = if (wrapped) "$indent    " else indent
         if (wrapped) {
@@ -538,7 +579,7 @@ object KotlinCodeGenerator {
                     else -> "Button"
                 }
                 sb.appendLine("${innerIndent}$composable(onClick = {")
-                w.onClick.forEach { emitInstruction(it, "$innerIndent    ", sb, prefix = "state.", locals = emptySet(), inFunction = false) }
+                w.onClick.forEach { emitInstruction(it, "$innerIndent    ", sb, prefix = "state.", locals = emptySet(), inFunction = false, userFnNames = userFnNames, asyncFnNames = asyncFnNames, computedNames = computedNames) }
                 sb.appendLine("${innerIndent}}) {")
                 sb.appendLine("${innerIndent}    Text(text = ${emitAsString(label)})")
                 sb.appendLine("${innerIndent}}")
@@ -564,18 +605,18 @@ object KotlinCodeGenerator {
             "card" -> {
                 sb.appendLine("${innerIndent}Card(modifier = Modifier.fillMaxWidth()) {")
                 sb.appendLine("${innerIndent}    Column(modifier = Modifier.padding(${w.paddingDp ?: 16}.dp), verticalArrangement = Arrangement.spacedBy(${w.spacingDp ?: 8}.dp)) {")
-                w.children.forEach { emitWidget(it, "$innerIndent        ", sb) }
+                w.children.forEach { emitWidget(it, "$innerIndent        ", sb, userFnNames, asyncFnNames, computedNames) }
                 sb.appendLine("${innerIndent}    }")
                 sb.appendLine("${innerIndent}}")
             }
             "column" -> {
                 sb.appendLine("${innerIndent}Column(verticalArrangement = Arrangement.spacedBy(${w.spacingDp ?: 8}.dp)) {")
-                w.children.forEach { emitWidget(it, "$innerIndent    ", sb) }
+                w.children.forEach { emitWidget(it, "$innerIndent    ", sb, userFnNames, asyncFnNames, computedNames) }
                 sb.appendLine("${innerIndent}}")
             }
             "row" -> {
                 sb.appendLine("${innerIndent}Row(horizontalArrangement = Arrangement.spacedBy(${w.spacingDp ?: 8}.dp), verticalAlignment = Alignment.CenterVertically) {")
-                w.children.forEach { emitWidget(it, "$innerIndent    ", sb) }
+                w.children.forEach { emitWidget(it, "$innerIndent    ", sb, userFnNames, asyncFnNames, computedNames) }
                 sb.appendLine("${innerIndent}}")
             }
             "badge" -> {
@@ -728,6 +769,59 @@ object KotlinCodeGenerator {
                 sb.appendLine("${innerIndent}    }")
                 sb.appendLine("${innerIndent}}")
             }
+            "canvas" -> {
+                val h = (w.heightDp ?: 220).coerceIn(80, 520)
+                when (w.id) {
+                    "game2d_canvas" -> {
+                        sb.appendLine("${innerIndent}Canvas(modifier = Modifier.fillMaxWidth().height($h.dp).background(Color(0xFF0A0612))) {")
+                        sb.appendLine("${innerIndent}    val wPx = size.width; val hPx = size.height")
+                        sb.appendLine("${innerIndent}    val shipX = ((state.playerX.toFloat().coerceIn(5f, 95f)) / 100f) * wPx")
+                        sb.appendLine("${innerIndent}    val shipY = hPx * 0.76f")
+                        sb.appendLine("${innerIndent}    for (i in 1..2) { val lx = wPx * (i / 3f); drawLine(Color(0x33FFFFFF), Offset(lx, 0f), Offset(lx, hPx), 1.5f) }")
+                        sb.appendLine("${innerIndent}    val shift = (state.score % 120).toFloat() / 120f")
+                        sb.appendLine("${innerIndent}    for (i in 0..14) {")
+                        sb.appendLine("${innerIndent}        val sx = ((i * 73) % 100) / 100f * wPx")
+                        sb.appendLine("${innerIndent}        val sy = (((i * 37) % 100) / 100f + shift) % 1f * hPx")
+                        sb.appendLine("${innerIndent}        drawCircle(Color(0xAAFFFFFF), radius = if (i % 3 == 0) 3f else 1.8f, center = Offset(sx, sy))")
+                        sb.appendLine("${innerIndent}    }")
+                        sb.appendLine("${innerIndent}    val ship = Path().apply { moveTo(shipX, shipY - 26f); lineTo(shipX - 18f, shipY + 18f); lineTo(shipX, shipY + 8f); lineTo(shipX + 18f, shipY + 18f); close() }")
+                        sb.appendLine("${innerIndent}    drawPath(ship, color = Color(0xFF22D3EE))")
+                        sb.appendLine("${innerIndent}    drawCircle(Color(0xFFEC4899), radius = (10f + state.combo * 2.5f).coerceAtMost(28f), center = Offset(shipX, shipY + 22f))")
+                        sb.appendLine("${innerIndent}    val fuelFrac = (state.fuel.toFloat() / 100f).coerceIn(0f, 1f)")
+                        sb.appendLine("${innerIndent}    drawRect(Color(0xFF1E293B), topLeft = Offset(16f, 16f), size = Size(wPx - 32f, 10f))")
+                        sb.appendLine("${innerIndent}    drawRect(Color(0xFFEC4899), topLeft = Offset(16f, 16f), size = Size((wPx - 32f) * fuelFrac, 10f))")
+                        sb.appendLine("${innerIndent}}")
+                    }
+                    "scene3d_canvas" -> {
+                        sb.appendLine("${innerIndent}Canvas(modifier = Modifier.fillMaxWidth().height($h.dp).background(Color(0xFF070712))) {")
+                        sb.appendLine("${innerIndent}    val cx = size.width / 2f; val cy = size.height / 2f")
+                        sb.appendLine("${innerIndent}    val yaw = state.yawDeg * (Math.PI / 180.0); val pitch = state.pitchDeg * (Math.PI / 180.0)")
+                        sb.appendLine("${innerIndent}    val fovRad = (state.fov.coerceIn(30.0, 110.0)) * (Math.PI / 180.0)")
+                        sb.appendLine("${innerIndent}    val focal = (minOf(size.width, size.height) * 0.42 / tan(fovRad / 2.0)).toFloat() * state.zoom.toFloat().coerceIn(0.4f, 4f)")
+                        sb.appendLine("${innerIndent}    val verts = arrayOf(floatArrayOf(-1f,-1f,-1f), floatArrayOf(1f,-1f,-1f), floatArrayOf(1f,1f,-1f), floatArrayOf(-1f,1f,-1f), floatArrayOf(-1f,-1f,1f), floatArrayOf(1f,-1f,1f), floatArrayOf(1f,1f,1f), floatArrayOf(-1f,1f,1f))")
+                        sb.appendLine("${innerIndent}    val proj = verts.map { v ->")
+                        sb.appendLine("${innerIndent}        val x1 = v[0] * cos(yaw) - v[2] * sin(yaw)")
+                        sb.appendLine("${innerIndent}        val z1 = v[0] * sin(yaw) + v[2] * cos(yaw)")
+                        sb.appendLine("${innerIndent}        val y2 = v[1] * cos(pitch) - z1 * sin(pitch)")
+                        sb.appendLine("${innerIndent}        val z2 = v[1] * sin(pitch) + z1 * cos(pitch) + 4.5")
+                        sb.appendLine("${innerIndent}        Offset(cx + (x1 / z2 * focal).toFloat(), cy + (y2 / z2 * focal).toFloat())")
+                        sb.appendLine("${innerIndent}    }")
+                        sb.appendLine("${innerIndent}    val alpha = (0.35f + (state.lightIntensity.toFloat() / 100f) * 0.65f).coerceIn(0.25f, 1f)")
+                        sb.appendLine("${innerIndent}    val edges = arrayOf(0 to 1, 1 to 2, 2 to 3, 3 to 0, 4 to 5, 5 to 6, 6 to 7, 7 to 4, 0 to 4, 1 to 5, 2 to 6, 3 to 7)")
+                        sb.appendLine("${innerIndent}    edges.forEach { (a, b) -> drawLine(Color(0xFF8B5CF6).copy(alpha = alpha), proj[a], proj[b], strokeWidth = 3f) }")
+                        sb.appendLine("${innerIndent}    proj.forEach { p -> drawCircle(Color(0xFF22D3EE).copy(alpha = alpha), radius = 5f, center = p) }")
+                        sb.appendLine("${innerIndent}}")
+                    }
+                    else -> {
+                        sb.appendLine("${innerIndent}Canvas(modifier = Modifier.fillMaxWidth().height($h.dp).background(Color(0xFF0F172A))) {")
+                        sb.appendLine("${innerIndent}    val step = 32f")
+                        sb.appendLine("${innerIndent}    var x = 0f; while (x <= size.width) { drawLine(Color(0x22FFFFFF), Offset(x, 0f), Offset(x, size.height), 1f); x += step }")
+                        sb.appendLine("${innerIndent}    var y = 0f; while (y <= size.height) { drawLine(Color(0x22FFFFFF), Offset(0f, y), Offset(size.width, y), 1f); y += step }")
+                        sb.appendLine("${innerIndent}    drawCircle(Color(0xFF22D3EE), radius = minOf(size.width, size.height) * 0.28f, style = Stroke(width = 4f))")
+                        sb.appendLine("${innerIndent}}")
+                    }
+                }
+            }
             "divider" -> sb.appendLine("${innerIndent}HorizontalDivider()")
             "spacer" -> sb.appendLine("${innerIndent}Spacer(modifier = Modifier.height(${w.heightDp ?: 12}.dp))")
             else -> sb.appendLine("${innerIndent}// Unsupported widget '${w.kind}'")
@@ -744,20 +838,23 @@ object KotlinCodeGenerator {
         prefix: String,
         locals: Set<String>,
         inFunction: Boolean,
-        userFnNames: Set<String> = emptySet()
+        userFnNames: Set<String> = emptySet(),
+        asyncFnNames: Set<String> = emptySet(),
+        computedNames: Set<String> = emptySet(),
+        inSuspend: Boolean = false
     ) {
         val target = if (inFunction) "" else "vm."
         val upd = if (inFunction) "update" else "vm.update"
         when (ins) {
             is IrInstruction.Navigate -> sb.appendLine("${indent}${target}navigate(\"${ins.screenId}\")")
             is IrInstruction.NavigateBack -> sb.appendLine("${indent}${target}popBack()")
-            is IrInstruction.StoreState -> sb.appendLine("${indent}$upd { it.copy(${ins.name} = ${emitExpr(ins.value, prefix, locals)}) }")
-            is IrInstruction.AddState -> sb.appendLine("${indent}$upd { it.copy(${ins.name} = it.${ins.name} + ${emitExpr(ins.delta, prefix, locals)}) }")
-            is IrInstruction.SubState -> sb.appendLine("${indent}$upd { it.copy(${ins.name} = it.${ins.name} - ${emitExpr(ins.delta, prefix, locals)}) }")
-            is IrInstruction.MulState -> sb.appendLine("${indent}$upd { it.copy(${ins.name} = it.${ins.name} * ${emitExpr(ins.factor, prefix, locals)}) }")
-            is IrInstruction.DivState -> sb.appendLine("${indent}$upd { val d = (${emitExpr(ins.divisor, prefix, locals)}).toDouble(); it.copy(${ins.name} = if (d == 0.0) it.${ins.name} else (it.${ins.name} / d).let { r -> if (it.${ins.name} is Int) r.toInt() else r }) }")
-            is IrInstruction.ModState -> sb.appendLine("${indent}$upd { val d = (${emitExpr(ins.divisor, prefix, locals)}).toDouble(); it.copy(${ins.name} = if (d == 0.0) it.${ins.name} else (it.${ins.name} % d).let { r -> if (it.${ins.name} is Int) r.toInt() else r }) }")
-            is IrInstruction.ToggleState -> sb.appendLine("${indent}$upd { it.copy(${ins.name} = !it.${ins.name}) }")
+            is IrInstruction.StoreState -> if (ins.name in computedNames) sb.appendLine("${indent}// computed '${ins.name}' updates automatically") else sb.appendLine("${indent}$upd { it.copy(${ins.name} = ${emitExpr(ins.value, prefix, locals)}) }")
+            is IrInstruction.AddState -> if (ins.name in computedNames) sb.appendLine("${indent}// computed '${ins.name}'") else sb.appendLine("${indent}$upd { it.copy(${ins.name} = it.${ins.name} + ${emitExpr(ins.delta, prefix, locals)}) }")
+            is IrInstruction.SubState -> if (ins.name in computedNames) sb.appendLine("${indent}// computed '${ins.name}'") else sb.appendLine("${indent}$upd { it.copy(${ins.name} = it.${ins.name} - ${emitExpr(ins.delta, prefix, locals)}) }")
+            is IrInstruction.MulState -> if (ins.name in computedNames) sb.appendLine("${indent}// computed '${ins.name}'") else sb.appendLine("${indent}$upd { it.copy(${ins.name} = it.${ins.name} * ${emitExpr(ins.factor, prefix, locals)}) }")
+            is IrInstruction.DivState -> if (ins.name in computedNames) sb.appendLine("${indent}// computed '${ins.name}'") else sb.appendLine("${indent}$upd { val d = (${emitExpr(ins.divisor, prefix, locals)}).toDouble(); it.copy(${ins.name} = if (d == 0.0) it.${ins.name} else (it.${ins.name} / d).let { r -> if (it.${ins.name} is Int) r.toInt() else r }) }")
+            is IrInstruction.ModState -> if (ins.name in computedNames) sb.appendLine("${indent}// computed '${ins.name}'") else sb.appendLine("${indent}$upd { val d = (${emitExpr(ins.divisor, prefix, locals)}).toDouble(); it.copy(${ins.name} = if (d == 0.0) it.${ins.name} else (it.${ins.name} % d).let { r -> if (it.${ins.name} is Int) r.toInt() else r }) }")
+            is IrInstruction.ToggleState -> if (ins.name in computedNames) sb.appendLine("${indent}// computed '${ins.name}'") else sb.appendLine("${indent}$upd { it.copy(${ins.name} = !it.${ins.name}) }")
             is IrInstruction.ArrayPush -> sb.appendLine("${indent}$upd { it.copy(${ins.name} = it.${ins.name} + (${emitExpr(ins.value, prefix, locals)})) }")
             is IrInstruction.ArrayRemoveAt -> sb.appendLine("${indent}$upd { val idx = (${emitExpr(ins.index, prefix, locals)}).toInt(); it.copy(${ins.name} = it.${ins.name}.filterIndexed { i, _ -> i != idx }) }")
             is IrInstruction.ArrayClear -> sb.appendLine("${indent}$upd { it.copy(${ins.name} = emptyList()) }")
@@ -769,15 +866,20 @@ object KotlinCodeGenerator {
             is IrInstruction.ResetAllState -> sb.appendLine("${indent}${target}resetState()")
             is IrInstruction.InvokeFn -> {
                 val args = ins.args.joinToString(", ") { emitExpr(it, prefix, locals) }
-                sb.appendLine("${indent}${target}${sanitizeId(ins.name)}($args)")
+                val callStr = "${target}${sanitizeId(ins.name)}($args)"
+                if (ins.name in asyncFnNames && !inSuspend) {
+                    sb.appendLine("${indent}${target}launchAsync { $callStr }")
+                } else {
+                    sb.appendLine("${indent}$callStr")
+                }
             }
             is IrInstruction.Branch -> {
                 sb.appendLine("${indent}if (${emitExpr(ins.condition, prefix, locals)}) {")
-                ins.thenBlock.forEach { emitInstruction(it, "$indent    ", sb, prefix, locals, inFunction) }
+                ins.thenBlock.forEach { emitInstruction(it, "$indent    ", sb, prefix, locals, inFunction, userFnNames, asyncFnNames, computedNames, inSuspend) }
                 sb.appendLine("${indent}}")
                 if (ins.elseBlock.isNotEmpty()) {
                     sb.appendLine("${indent}else {")
-                    ins.elseBlock.forEach { emitInstruction(it, "$indent    ", sb, prefix, locals, inFunction) }
+                    ins.elseBlock.forEach { emitInstruction(it, "$indent    ", sb, prefix, locals, inFunction, userFnNames, asyncFnNames, computedNames, inSuspend) }
                     sb.appendLine("${indent}}")
                 }
             }

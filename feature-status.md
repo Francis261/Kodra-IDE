@@ -1,8 +1,9 @@
 # Kodra Feature Status Tracker
 
-Last updated: `2027-01-01` (Phase 8 — Developer Tools & Testing Framework complete)
+Last updated: `2027-01-02` (Native `.kod` DSL + `kodra.toml` v1.6 migration & showcase templates)
 Master specification: [`goal.md`](goal.md)
-Latest phase report: [`docs/phase-reports/phase-8-developer-tools-and-testing.md`](docs/phase-reports/phase-8-developer-tools-and-testing.md)
+Native DSL migration plan: [`docs/kodra-native-dsl-migration-plan.md`](docs/kodra-native-dsl-migration-plan.md)
+Latest phase report: [`docs/phase-reports/phase-9-hardening-and-release-readiness.md`](docs/phase-reports/phase-9-hardening-and-release-readiness.md)
 
 Status legend (per `goal.md` Part 20 — never confuse `IMPLEMENTED` with `VERIFIED`):
 - `NOT STARTED` — No implementation yet.
@@ -25,7 +26,7 @@ Status legend (per `goal.md` Part 20 — never confuse `IMPLEMENTED` with `VERIF
 | Secondary `.kodra` file parsing (`models`, `enums`, `bottomNav`) | VERIFIED | `KodraParser.kt` now extracts `models`, `enums`, and `bottomNav` from secondary `.kodra` / `screens/*.json` files; verified by unit test. |
 | Semantic analyzer & type checker (`SemanticAnalyzer.kt`) | VERIFIED | `KDR2001`–`KDR3043` incl. `KDR2032`, `KDR2070`, `KDR3002`–`KDR3005`, `KDR3013`, `KDR3043` tested (29/29 pass). |
 | Typed IR v1.4 (`KodraIr.kt`) & `IrJsonSerializer.kt` | VERIFIED | `IrJsonSerializer.kt` emits explicit `"irVersion": "1.4"`, `"compilerVersion": "1.4"`, and `"requiredPermissions"`; verified by round-trip tests. |
-| IR optimizer (`IrOptimizer.kt`) | VERIFIED | Folding, const prop, dead widget/branch/loop/fn/screen removal, inlining, HOF folding, and post-opt `requiredPermissions` recompute tested. |
+| IR optimizer (`IrOptimizer.kt`) | VERIFIED | Folding, const prop, local CSE (`applyLocalCse` with mutation/barrier invalidation), dead widget/branch/loop/fn/screen removal, inlining, HOF folding, and post-opt `requiredPermissions` recompute tested (`Phase9HardeningAndExamplesTest` 4/4). |
 | Compose Kotlin code generator (`KotlinCodeGenerator.kt`) | IMPLEMENTED | Emits Kotlin files & Gradle project ZIP (asserted via string checks in tests; generated project not compiled with `kotlinc` in CI). |
 | On-device APK builder (`OnDeviceApkBuilder.kt`) | IMPLEMENTED | Bundles `libaapt2.so` (4 ABIs) + `android.jar` (verified by test); ECJ/D8/R8/apksig pipeline exists, **not end-to-end executed on device/emulator**. |
 | Release signing validation (`ReleaseSigningValidator`) | VERIFIED | Refuses silent debug-key signing for `RELEASE` builds and validates `KODRA_RELEASE_*` env vars without leaking secrets (unit tested; real keystore signing still unverified on device). |
@@ -39,13 +40,14 @@ Status legend (per `goal.md` Part 20 — never confuse `IMPLEMENTED` with `VERIF
 | --- | --- | --- |
 | JSON-schema DSL (v1.4: 25 widgets, 39 actions, 35 built-ins) | VERIFIED | Covered by `KodraCompilerTest` (incl. `nativeCall`) and synced docs. |
 | Text-based Kodra lexer & token stream (`KodraLexer.kt`) | VERIFIED | Pure-Kotlin lexer in `:kodra-core` with `KodraSourceFormat.detect()`, 48 keywords, operators, nested block comments, hex/bin/scientific numbers, nested `${...}` interpolation, and `KDR0001`–`KDR0007` diagnostics. 5/5 tests in `KodraLexerTest` pass. |
-| Text-based Kodra language syntax (lexer → AST → parser → semantic → IR) | VERIFIED | Pure text-based `.kod` apps compile end-to-end into `IrApp` and Kotlin (`KodraLexer` 5/5, `KodraLangParser` 7/7, `KodraLangSemanticAndLoweringTest` 6/6). Richer IR dispatch (inheritance/vtables/`async`/component expansion) reports honest `KDR1093`. |
+| Text-based Kodra language syntax (lexer → AST → parser → semantic → IR) | VERIFIED | Pure text-based `.kod` apps compile end-to-end into `IrApp`, Kotlin, and SwiftUI (`NativeDslAndTomlTest`). Reusable `component` expansion, reactive `computed` getters, `async`/`suspend`, and 2D/3D `canvas` lower directly. Remaining inheritance/vtables/closures report honest `KDR1093`. |
 | User-defined `models` (structs) & `enums` | VERIFIED | Tested (`data class`, `enum class`, `KDR2032`, `KDR3005`, plus `.kod` `struct`/`enum` lowering). |
 | Interfaces / protocols & access modifiers | IN PROGRESS | `interface`, `pub`/`private`/`internal`, `export`, `extends`/`implements` checked statically (`KDR2203`–`KDR2206`); runtime dispatch vtables await richer IR (`KDR1093`). |
 | Generic collections (`array<T>`, `object<K, V>`) | VERIFIED | Initializer validation tested (`KDR3003`, `KDR3004`); deep mutation checking still partial. |
 | First-class closures / lambdas | IN PROGRESS | Lambdas parsed & lexically scope-checked; runtime closure IR lowering awaits richer IR. |
 | Imports & exports across files/modules | VERIFIED | `KodraLangParser` + `KodraSourceDiscovery` + `KodraLangSemanticAnalyzer` resolve imports, detect cycles (`KDR1095`), and enforce `export`/`pub` visibility (`KDR2203`). |
-| Async/await & structured error handling | IN PROGRESS | `try`/`catch` lowers to IR and `await` outside `async fn` is rejected (`KDR3205`); general `Future<T>` / coroutine IR lowering awaits future phase (`KDR1093`). |
+| Async/await & structured error handling | VERIFIED | `try`/`catch` lowers to IR; `async fun` lowers to `suspend fun` + `launchAsync` (Kotlin) and `async` + `Task { await ... }` (SwiftUI), verified in `NativeDslAndTomlTest`. `await` outside `async fn` is rejected (`KDR3205`). |
+| Native 2D/3D `canvas` rendering & one-tap JSON→`.kod` UI | IMPLEMENTED | Compose `Canvas`, SwiftUI `Canvas`, and live preview 2D/3D wireframe renderers + Inspector **Migrate to .kod** dialog compile cleanly and pass JVM unit tests. Physical device/emulator and macOS Xcode execution are unavailable in this cloud container. |
 | Source maps (Kodra → generated Kotlin/Java) | VERIFIED | `KodraSourceMap` / `KodraSourceMapBuilder` in `:kodra-core` maps generated Kotlin lines back to `.kod`/`.kodra` file/line/column/symbol, supports JSON round-trip & stack-trace symbolication, and is wired into `kodra sourcemap` in CLI & IDE (`Phase8DevToolsAndTestFrameworkTest` 4/4). |
 | Official file extensions (`.kod`, `.kodra`, `.kmod`, `.kpkg`, `.klock`, `kodra.json`) & validators | VERIFIED | `KodraFileFormats.kt` + `KodraParser.kt` enforce `.kod`, reject `.kd` (`KDR1091`), guard `.kpkg` (`KDR1080`), validate `.kmod`/`kodra.lock`/`kodra.json`, resolve imports, detect cycles (`KDR1095`), preserve `.kodra` (`KDR1090`), and plan non-destructive migration. 7/7 tests in `KodraFileFormatsTest` pass. |
 | IDE `.kod` support (templates, icons, lexer-based syntax highlighting, symbols, `kodra files/migrate`, `ACTION_VIEW`) | IMPLEMENTED | Built & compiled cleanly (`compile_applet`, 29/29 `:app` tests pass); UI/file-manager launch not yet emulator-verified. |
@@ -118,5 +120,8 @@ Status legend (per `goal.md` Part 20 — never confuse `IMPLEMENTED` with `VERIF
 
 | Subsystem | Status | Evidence / Notes |
 | --- | --- | --- |
-| Full regression, cross-platform, security, performance & migration tests | NOT STARTED | Scheduled after Phases 2–8. |
-| Comprehensive ecosystem docs (19 topics from Part 14) | IN PROGRESS | Language guide, logic ref, compiler progress, and changelog exist (`kodra-logic.md`, `compiler-progress.md`, `CHANGELOG.md`, `KodraDocsRepository.kt`). |
+| Full regression, cross-platform, security, performance & migration tests | VERIFIED | `Phase9HardeningAndExamplesTest` (4/4) verifies 16-module `std.*` catalog & runtime security (`KodraStdCrypto`, root-confined `KodraStdFs`, URL allowlist, `KodraStdLogging.redact`, `KodraStdAsync.withTimeout`), `StructuredJsonExprParser` (typed `op` AST + legacy `${...}` compatibility), `IrOptimizer.applyLocalCse`, Counter (Android+iOS+dead-screen pruning+sourcemap+report+<2000ms), Calculator (`.kod` tests), and Legacy v1.0 REST least-privilege check. Total: **99/99 JVM tests** (`:kodra-core` 62, `:kodra-cli` 5, `:kodra-registry` 3, `:app` 29), `compile_applet` succeeded, `:kodra-cli:installDist` & `:kodra-registry:installDist` verified. |
+| Modular standard library (`std.*` — 16 modules) | VERIFIED | `KodraStdLib.kt` defines all 16 `std.*` module specs (`std.core`..`std.testing`) with pure-Kotlin/JVM implementations for crypto (JDK SHA-256/512, HmacSHA256, `SecureRandom`, `MessageDigest.isEqual`, Base64), math, collections, JSON, time, logging redaction, root-confined fs, allowlisted HTTP/HTTPS, and async timeout guard. |
+| Structured JSON expression nodes (`StructuredJsonExprParser.kt`) | VERIFIED | Parses typed `op`-based JSON expression ASTs (`const`, `var`, binary, `not`/`neg`, `if`/`ternary`, `call`, `member`, `index`, `object`) while keeping legacy `"${count} >= 10"` strings backward compatible. |
+| Headless ecosystem CI workflow template | IMPLEMENTED | `.github/workflows/kodra-ecosystem-ci.yml` runs `:kodra-core:test`, `:kodra-cli:test`, `:kodra-registry:test`, `installDist`, and `kodra version` smoke check. Remote GitHub Actions execution not yet verified in this container. |
+| Comprehensive ecosystem docs (19 topics from Part 14) | VERIFIED | `docs/README.md` indexes all 19 ecosystem topics from `goal.md` Part 14 mapped directly to existing repository documentation and phase reports. |

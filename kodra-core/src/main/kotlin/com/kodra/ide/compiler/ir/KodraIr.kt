@@ -63,7 +63,8 @@ data class IrStateSlot(
     val initial: IrExpr,
     val nullable: Boolean = false,
     val persist: Boolean = false,
-    val genericArg: String? = null
+    val genericArg: String? = null,
+    val isComputed: Boolean = false
 )
 
 data class IrParam(
@@ -77,7 +78,8 @@ data class IrFunction(
     val name: String,
     val instructions: List<IrInstruction>,
     val params: List<IrParam> = emptyList(),
-    val returnType: KodraType = KodraType.VOID
+    val returnType: KodraType = KodraType.VOID,
+    val isAsync: Boolean = false
 )
 
 data class IrScreen(
@@ -337,7 +339,7 @@ object IrBuilder {
         val stateTypeMap = program.state.associate { it.name to it.type }
         val fnReturnMap = program.functions.associate { it.name to it.returnType }
         val slots = program.state.map {
-            IrStateSlot(it.name, it.type, lowerExpr(it.initialValue, stateTypeMap, fnReturnMap), it.nullable, it.persist, it.genericArg)
+            IrStateSlot(it.name, it.type, lowerExpr(it.initialValue, stateTypeMap, fnReturnMap), it.nullable, it.persist, it.genericArg, it.isComputed)
         }
         val functions = program.functions.map { fn ->
             val fnScope = stateTypeMap.toMutableMap().apply {
@@ -347,7 +349,8 @@ object IrBuilder {
                 name = fn.name,
                 instructions = fn.actions.flatMap { lowerAction(it, fnScope, fnReturnMap) },
                 params = fn.params.map { IrParam(it.name, it.type, it.nullable, it.genericArg) },
-                returnType = fn.returnType
+                returnType = fn.returnType,
+                isAsync = fn.isAsync
             )
         }
         val screens = program.screens.map { screen ->

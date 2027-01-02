@@ -24,6 +24,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
@@ -68,7 +69,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.kodra.ide.ai.AiVibecodeUiState
+import com.kodra.ide.compiler.diagnostics.Diagnostic
 import com.kodra.ide.data.db.BuildHistoryEntity
+import com.kodra.ide.editor.AutoFixAction
 import com.kodra.ide.editor.KodraCodeEditorPane
 import com.kodra.ide.settings.IdeSettings
 import com.kodra.ide.ui.theme.AmberWarning
@@ -114,7 +118,24 @@ fun WorkspaceScreen(
     onExportZip: () -> Unit,
     onShareBundle: () -> Unit,
     onExecuteTerminal: (String) -> Unit,
-    onClearTerminal: () -> Unit
+    onClearTerminal: () -> Unit,
+    aiState: AiVibecodeUiState = AiVibecodeUiState(),
+    onApplyAutoFix: (AutoFixAction) -> Unit = {},
+    onApplyAllAutoFixes: (String?) -> Unit = {},
+    onAskAiToFix: (Diagnostic?) -> Unit = {},
+    onRunTests: () -> Unit = {},
+    onExportIos: () -> Unit = {},
+    onSendAiPrompt: (String) -> Unit = {},
+    onCancelAi: () -> Unit = {},
+    onClearAiChat: () -> Unit = {},
+    onDismissAiError: () -> Unit = {},
+    onConsumePendingAiPrompt: () -> Unit = {},
+    onApplyAiCode: (String?, String) -> Unit = { _, _ -> },
+    onCreateAiFile: (String?, String) -> Unit = { _, _ -> },
+    onInsertAiSnippet: (String) -> Unit = {},
+    onPreviewMigration: () -> Unit = {},
+    onApplyMigration: () -> Unit = {},
+    onDismissMigration: () -> Unit = {}
 ) {
     BackHandler { onBackToDashboard() }
 
@@ -241,14 +262,47 @@ fun WorkspaceScreen(
                             onJumpConsumed = onJumpConsumed,
                             onContentChange = onContentChange,
                             onFormatRequest = onFormatActive,
+                            onApplyAllAutoFixes = { onApplyAllAutoFixes(activeTab.relativePath) },
+                            onAskAiToFix = onAskAiToFix,
+                            onOpenAiPanel = { onTabSelected(WorkspaceTab.AI) },
                             searchVisible = searchVisible,
                             onCloseSearch = { searchVisible = false }
                         )
                     }
                 }
-                WorkspaceTab.INSPECTOR -> InspectorPanel(
-                    snapshot = state.compilation,
-                    onJumpToDiagnostic = onJumpToDiagnostic
+                WorkspaceTab.INSPECTOR -> {
+                    val fileContentsMap = remember(state.openTabs) {
+                        state.openTabs.associate { it.relativePath to it.content }
+                    }
+                    InspectorPanel(
+                        snapshot = state.compilation,
+                        projectFiles = fileContentsMap,
+                        testResult = state.lastTestResult,
+                        hasLegacyJson = state.hasLegacyJsonManifest,
+                        migrationPreview = state.migrationPreview,
+                        onJumpToDiagnostic = onJumpToDiagnostic,
+                        onApplyAutoFix = onApplyAutoFix,
+                        onApplyAllAutoFixes = { onApplyAllAutoFixes(null) },
+                        onAskAiToFix = onAskAiToFix,
+                        onRunTests = onRunTests,
+                        onPreviewMigration = onPreviewMigration,
+                        onApplyMigration = onApplyMigration,
+                        onDismissMigration = onDismissMigration
+                    )
+                }
+                WorkspaceTab.AI -> AiVibecodePanel(
+                    aiState = aiState,
+                    activeFilePath = state.activeFilePath,
+                    errorCount = state.compilation?.errorCount ?: 0,
+                    pendingPrompt = state.pendingAiPrompt,
+                    onConsumePendingPrompt = onConsumePendingAiPrompt,
+                    onSendPrompt = onSendAiPrompt,
+                    onCancel = onCancelAi,
+                    onClearChat = onClearAiChat,
+                    onDismissError = onDismissAiError,
+                    onApplyCodeToFile = onApplyAiCode,
+                    onCreateFileFromCode = onCreateAiFile,
+                    onInsertSnippet = onInsertAiSnippet
                 )
                 WorkspaceTab.BUILD -> BuildPanel(
                     selectedBuildType = state.selectedBuildType,
@@ -264,7 +318,11 @@ fun WorkspaceScreen(
                     onCancelBuild = onCancelBuild,
                     onInstallApk = onInstallApk,
                     onExportZip = onExportZip,
-                    onShareBundle = onShareBundle
+                    onShareBundle = onShareBundle,
+                    onExportIos = onExportIos,
+                    onRunTests = onRunTests,
+                    iosExportSummary = state.lastIosExportSummary,
+                    snapshot = state.compilation
                 )
                 WorkspaceTab.TERMINAL -> TerminalPanel(
                     lines = state.terminalLines,
@@ -360,6 +418,16 @@ fun WorkspaceScreen(
                                 }
                             }
                             IconButton(
+                                onClick = { onTabSelected(WorkspaceTab.AI) },
+                                modifier = Modifier.testTag("topbar_ai_button")
+                            ) {
+                                Icon(
+                                    Icons.Default.AutoAwesome,
+                                    contentDescription = "Open AI Vibecode",
+                                    tint = if (state.activeTab == WorkspaceTab.AI) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            IconButton(
                                 onClick = { onTabSelected(WorkspaceTab.PREVIEW) },
                                 modifier = Modifier.testTag("topbar_preview_button")
                             ) {
@@ -446,6 +514,7 @@ fun WorkspaceScreen(
 private fun workspaceTabIcon(tab: WorkspaceTab) = when (tab) {
     WorkspaceTab.EDITOR -> Icons.Default.Code
     WorkspaceTab.INSPECTOR -> Icons.Default.Troubleshoot
+    WorkspaceTab.AI -> Icons.Default.AutoAwesome
     WorkspaceTab.BUILD -> Icons.Default.Build
     WorkspaceTab.TERMINAL -> Icons.Default.Terminal
     WorkspaceTab.PREVIEW -> Icons.Default.PlayArrow

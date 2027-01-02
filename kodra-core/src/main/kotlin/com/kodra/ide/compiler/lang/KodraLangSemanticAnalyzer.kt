@@ -52,9 +52,15 @@ object KodraLangSemanticAnalyzer {
         "Column", "Row", "Card", "Text", "Heading", "Button", "Input", "Toggle",
         "Badge", "Spacer", "Divider", "Progress", "List", "Grid", "Chip", "Snackbar",
         "BottomSheet", "Image", "Icon", "Slider", "Checkbox", "Radio", "Dropdown", "Tabs",
+        "column", "row", "card", "text", "heading", "button", "input", "toggle",
+        "badge", "spacer", "divider", "progress", "list", "grid", "chip", "snackbar",
+        "bottomSheet", "bottomsheet", "image", "icon", "slider", "checkbox", "radio", "dropdown", "tabs",
+        "box", "modal", "fab", "navBar", "appBar", "canvas", "Canvas",
+        "Money", "Result", "Option", "Success", "Some", "None",
         "toast", "alert", "showAlert", "navigate", "back", "log", "haptic",
         "clipboardCopy", "share", "storageWrite", "storageRead", "nativeCall", "len", "print",
         "join", "slice", "filter", "map", "reduce", "reverse", "sortBy", "abs", "min", "max", "round",
+        "sin", "cos", "tan", "sqrt", "floor", "ceil", "clamp", "pow",
         "toString", "toInt", "toDouble", "Error", "Exception"
     )
 
@@ -126,6 +132,21 @@ object KodraLangSemanticAnalyzer {
                         }
                         registerExport(sym)
                     }
+                    is KodraDecl.ComputedDecl -> {
+                        val sym = KodraLangSymbol(
+                            name = decl.name,
+                            kind = "const",
+                            typeName = decl.type?.baseName(),
+                            nullable = decl.type?.isNullable() ?: false,
+                            mutable = false,
+                            visibility = decl.visibility,
+                            exported = decl.isExported,
+                            definedInFile = normPath
+                        )
+                        globalVars[decl.name] = sym
+                        registerExport(sym)
+                    }
+                    is KodraDecl.AppDecl -> Unit
                     is KodraDecl.FnDecl -> {
                         val sym = KodraLangSymbol(
                             name = decl.name,
@@ -428,6 +449,11 @@ object KodraLangSemanticAnalyzer {
                     }
                     withScope(cScope) { checkBlock(decl.body) }
                 }
+                is KodraDecl.ComputedDecl -> {
+                    val exprType = checkExpr(decl.expression)
+                    checkAssignable(decl.name, decl.type, exprType, decl.expression.span)
+                }
+                is KodraDecl.AppDecl -> Unit
                 is KodraDecl.PlatformBlockDecl -> decl.declarations.forEach { checkTopDecl(it) }
                 is KodraDecl.InterfaceDecl,
                 is KodraDecl.EnumDecl,
@@ -470,6 +496,21 @@ object KodraLangSemanticAnalyzer {
 
         private fun checkBlock(block: KodraStmt.Block) {
             withScope(Scope(scope)) {
+                // Pre-register local functions and state/computed symbols so UI handlers can reference them in any order
+                block.statements.forEach { s ->
+                    when (s) {
+                        is KodraStmt.FnStmt -> scope.define(
+                            KodraLangSymbol(s.decl.name, "fn", s.decl.returnType?.baseName() ?: "void", false, false, s.decl.visibility, false, "")
+                        )
+                        is KodraStmt.VarStmt -> if (s.decl.isMutable) scope.define(
+                            KodraLangSymbol(s.decl.name, "state", s.decl.type?.baseName(), s.decl.type?.isNullable() ?: false, true, s.decl.visibility, false, "")
+                        )
+                        is KodraStmt.ComputedStmt -> scope.define(
+                            KodraLangSymbol(s.decl.name, "const", s.decl.type?.baseName(), s.decl.type?.isNullable() ?: false, false, s.decl.visibility, false, "")
+                        )
+                        else -> Unit
+                    }
+                }
                 block.statements.forEach { checkStmt(it) }
             }
         }
@@ -478,6 +519,26 @@ object KodraLangSemanticAnalyzer {
             when (stmt) {
                 is KodraStmt.Block -> checkBlock(stmt)
                 is KodraStmt.VarStmt -> checkVarDecl(stmt.decl, addToScope = true)
+                is KodraStmt.ComputedStmt -> {
+                    val t = checkExpr(stmt.decl.expression)
+                    checkAssignable(stmt.decl.name, stmt.decl.type, t, stmt.decl.expression.span)
+                    scope.define(
+                        KodraLangSymbol(
+                            stmt.decl.name,
+                            "const",
+                            stmt.decl.type?.baseName() ?: t.name,
+                            stmt.decl.type?.isNullable() ?: t.nullable,
+                            false,
+                            stmt.decl.visibility,
+                            false,
+                            ""
+                        )
+                    )
+                }
+                is KodraStmt.FnStmt -> {
+                    scope.define(KodraLangSymbol(stmt.decl.name, "fn", stmt.decl.returnType?.baseName() ?: "void", false, false, stmt.decl.visibility, false, ""))
+                    checkFnDecl(stmt.decl)
+                }
                 is KodraStmt.ExprStmt -> checkExpr(stmt.expr)
                 is KodraStmt.ReturnStmt -> {
                     val valType = stmt.value?.let { checkExpr(it) } ?: InferredType.VOID
@@ -645,6 +706,7 @@ object KodraLangSemanticAnalyzer {
                 }
                 resultType
             }
+            is KodraLangExpr.NamedArg -> checkExpr(expr.value)
         }
 
         private fun checkAssignable(name: String, declared: KodraTypeRef?, actual: InferredType, span: com.kodra.ide.compiler.diagnostics.SourceSpan) {

@@ -360,15 +360,15 @@ object SemanticAnalyzer {
         diagnostics: DiagnosticBag
     ) {
         val spec = KodraSpec.componentMap[comp.type]
-        if (spec == null) {
+        if (spec == null && comp.type != "canvas") {
             diagnostics.error(
                 code = "KDR2040",
                 stage = CompilerStage.SEMANTIC,
                 message = "Unknown component type '${comp.type}'.",
                 span = comp.span,
-                hint = "Supported components: ${KodraSpec.components.joinToString { it.type }}."
+                hint = "Supported components: ${KodraSpec.components.joinToString { it.type }}, canvas."
             )
-        } else {
+        } else if (spec != null) {
             // Required property checks
             spec.requiredProps.forEach { req ->
                 val present = when (req) {

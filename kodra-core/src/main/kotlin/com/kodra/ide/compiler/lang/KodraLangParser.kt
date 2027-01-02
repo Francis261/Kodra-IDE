@@ -96,10 +96,29 @@ class KodraLangParser(
                 expect(KodraTokenKind.FROM, "KDR1205", "Expected 'from' in wildcard import statement.")
                 expectString("KDR1206", "Expected module path string after 'from'.")
             }
-            check(KodraTokenKind.IDENT) -> {
-                defaultName = advance().lexeme
-                expect(KodraTokenKind.FROM, "KDR1205", "Expected 'from' in import statement.")
-                expectString("KDR1206", "Expected module path string after 'from'.")
+            check(KodraTokenKind.IDENT) || isContextualImportIdent(current().kind) -> {
+                val first = advance().lexeme
+                if (check(KodraTokenKind.DOT)) {
+                    val parts = mutableListOf(first)
+                    while (match(KodraTokenKind.DOT)) {
+                        if (match(KodraTokenKind.STAR)) {
+                            parts.add("*")
+                            break
+                        }
+                        if (check(KodraTokenKind.IDENT) || isContextualImportIdent(current().kind)) {
+                            parts.add(advance().lexeme)
+                        } else {
+                            error("KDR1206", "Expected identifier in dotted import path.", current().span)
+                            break
+                        }
+                    }
+                    defaultName = parts.lastOrNull()?.takeIf { it != "*" }
+                    parts.joinToString(".")
+                } else {
+                    defaultName = first
+                    expect(KodraTokenKind.FROM, "KDR1205", "Expected 'from' in import statement.")
+                    expectString("KDR1206", "Expected module path string after 'from'.")
+                }
             }
             else -> {
                 error("KDR1206", "Invalid import syntax near '${current().lexeme}'.", current().span)
@@ -158,6 +177,10 @@ class KodraLangParser(
                 parseComponentDecl(visibility, exported, start)
             KodraTokenKind.STATE ->
                 parseStateDecl(visibility, exported, start)
+            KodraTokenKind.COMPUTED ->
+                parseComputedDecl(visibility, exported, start)
+            KodraTokenKind.APP ->
+                parseAppDecl(start)
             KodraTokenKind.PLATFORM ->
                 parsePlatformBlock(start)
             else -> {
@@ -281,6 +304,18 @@ class KodraLangParser(
                     parseFnDecl(mVis, false, mAsync, mOverride, memberStart, allowBodyless = allowBodylessMethods)
                         ?.let { methods.add(it) }
                 }
+                check(KodraTokenKind.IDENT) && current().lexeme == "init" -> {
+                    val initTok = advance()
+                    val params = parseParamList()
+                    val body = parseBlock()
+                    methods.add(
+                        KodraDecl.FnDecl(
+                            mVis, false, false, false,
+                            initTok.lexeme, emptyList(), params, null,
+                            body, null, mergeSpans(memberStart, body.span)
+                        )
+                    )
+                }
                 allowFields && (check(KodraTokenKind.LET) || check(KodraTokenKind.VAR) || check(KodraTokenKind.CONST)) -> {
                     val kw = advance()
                     val nameTok = expectIdent("KDR1211", "Expected field name.") ?: break
@@ -365,6 +400,89 @@ class KodraLangParser(
         val initExpr = if (match(KodraTokenKind.ASSIGN)) parseExpression() else null
         match(KodraTokenKind.SEMICOLON)
         return KodraDecl.StateDecl(vis, exported, nameTok.lexeme, typeRef, initExpr, mergeSpans(start, previous().span))
+    }
+
+    private fun parseComputedDecl(vis: KodraVisibility, exported: Boolean, start: SourceSpan): KodraDecl.ComputedDecl? {
+        advance() // 'computed'
+        val nameTok = expectIdent("KDR1224", "Expected computed property name.") ?: return null
+        val typeRef = if (match(KodraTokenKind.COLON)) parseTypeRef() else null
+        expect(KodraTokenKind.ASSIGN, "KDR1224", "Expected '=' in computed declaration '${nameTok.lexeme}'.")
+        val expr = parseExpression()
+        match(KodraTokenKind.SEMICOLON)
+        return KodraDecl.ComputedDecl(vis, exported, nameTok.lexeme, typeRef, expr, mergeSpans(start, previous().span))
+    }
+
+    private fun parseAppDecl(start: SourceSpan): KodraDecl.AppDecl? {
+        advance() // 'app'
+        val nameTok = expectIdent("KDR1225", "Expected app name after 'app'.") ?: return null
+        var startScreen: String? = null
+        val routes = mutableListOf<KodraDecl.AppNavRoute>()
+        if (expect(KodraTokenKind.LBRACE, "KDR1225", "Expected '{' to open app block.")) {
+            while (!check(KodraTokenKind.RBRACE) && !isAtEnd()) {
+                when {
+                    match(KodraTokenKind.START) -> {
+                        val sTok = when {
+                            check(KodraTokenKind.IDENT) -> advance().lexeme
+                            check(KodraTokenKind.STRING_LIT) -> advance().literalValue as? String
+                            else -> {
+                                error("KDR1225", "Expected screen name after 'start'.", current().span)
+                                null
+                            }
+                        }
+                        if (sTok != null) startScreen = sTok
+                        match(KodraTokenKind.SEMICOLON)
+                    }
+                    match(KodraTokenKind.NAVIGATION) -> {
+                        if (expect(KodraTokenKind.LBRACE, "KDR1225", "Expected '{' to open navigation block.")) {
+                            while (!check(KodraTokenKind.RBRACE) && !isAtEnd()) {
+                                val rStart = current().span
+                                if (match(KodraTokenKind.SCREEN)) {
+                                    val scrName = when {
+                                        check(KodraTokenKind.IDENT) -> advance().lexeme
+                                        check(KodraTokenKind.STRING_LIT) -> advance().literalValue as? String
+                                        else -> {
+                                            error("KDR1225", "Expected screen identifier in navigation block.", current().span)
+                                            null
+                                        }
+                                    }
+                                    var label: String? = null
+                                    var icon: String? = null
+                                    if (match(KodraTokenKind.LPAREN)) {
+                                        while (!check(KodraTokenKind.RPAREN) && !isAtEnd()) {
+                                            val argName = if (check(KodraTokenKind.IDENT) && peekKind(1) == KodraTokenKind.ASSIGN) {
+                                                val n = advance().lexeme; advance(); n
+                                            } else null
+                                            val expr = parseExpression()
+                                            val strVal = (expr as? KodraLangExpr.StringLit)?.value
+                                            when (argName) {
+                                                "label", "title" -> label = strVal
+                                                "icon" -> icon = strVal
+                                                null -> if (label == null) label = strVal else if (icon == null) icon = strVal
+                                            }
+                                            if (!match(KodraTokenKind.COMMA)) break
+                                        }
+                                        expect(KodraTokenKind.RPAREN, "KDR1225", "Expected ')' in navigation route.")
+                                    }
+                                    if (scrName != null) {
+                                        routes.add(KodraDecl.AppNavRoute(scrName, label, icon, mergeSpans(rStart, previous().span)))
+                                    }
+                                    match(KodraTokenKind.SEMICOLON)
+                                } else {
+                                    advance()
+                                }
+                            }
+                            expect(KodraTokenKind.RBRACE, "KDR1225", "Expected '}' to close navigation block.")
+                        }
+                    }
+                    else -> {
+                        error("KDR1225", "Unexpected token '${current().lexeme}' inside app block.", current().span)
+                        advance()
+                    }
+                }
+            }
+            expect(KodraTokenKind.RBRACE, "KDR1225", "Expected '}' to close app block.")
+        }
+        return KodraDecl.AppDecl(nameTok.lexeme, startScreen, routes, mergeSpans(start, previous().span))
     }
 
     private fun parsePlatformBlock(start: SourceSpan): KodraDecl.PlatformBlockDecl? {
@@ -470,6 +588,23 @@ class KodraLangParser(
                 val st = parseStateDecl(KodraVisibility.INTERNAL, false, start) ?: return null
                 val varDecl = KodraDecl.VarDecl(KodraVisibility.INTERNAL, false, isMutable = true, isConst = false, st.name, st.type, st.initializer, st.span)
                 KodraStmt.VarStmt(varDecl, st.span)
+            }
+            KodraTokenKind.COMPUTED -> {
+                parseComputedDecl(KodraVisibility.INTERNAL, false, start)?.let { KodraStmt.ComputedStmt(it, it.span) }
+            }
+            KodraTokenKind.ASYNC -> {
+                advance()
+                if (check(KodraTokenKind.FN)) {
+                    parseFnDecl(KodraVisibility.INTERNAL, false, isAsync = true, isOverride = false, start = start, allowBodyless = false)
+                        ?.let { KodraStmt.FnStmt(it, it.span) }
+                } else {
+                    error("KDR1210", "Expected 'fn' or 'fun' after 'async'.", current().span)
+                    null
+                }
+            }
+            KodraTokenKind.FN -> {
+                parseFnDecl(KodraVisibility.INTERNAL, false, isAsync = false, isOverride = false, start = start, allowBodyless = false)
+                    ?.let { KodraStmt.FnStmt(it, it.span) }
             }
             KodraTokenKind.RETURN -> {
                 advance()
@@ -716,7 +851,15 @@ class KodraLangParser(
                     val args = mutableListOf<KodraLangExpr>()
                     if (!check(KodraTokenKind.RPAREN)) {
                         do {
-                            args.add(parseExpression())
+                            val argStart = current().span
+                            if (check(KodraTokenKind.IDENT) && peekKind(1) == KodraTokenKind.ASSIGN) {
+                                val argName = advance().lexeme
+                                advance() // '='
+                                val argVal = parseExpression()
+                                args.add(KodraLangExpr.NamedArg(argName, argVal, mergeSpans(argStart, argVal.span)))
+                            } else {
+                                args.add(parseExpression())
+                            }
                         } while (match(KodraTokenKind.COMMA))
                     }
                     expect(KodraTokenKind.RPAREN, "KDR1229", "Expected ')' after call arguments.")
@@ -914,7 +1057,15 @@ class KodraLangParser(
 
     // ── Token helpers & recovery ─────────────────────────────────────────────
 
+    private fun isContextualImportIdent(kind: KodraTokenKind): Boolean = when (kind) {
+        KodraTokenKind.APP, KodraTokenKind.NAVIGATION, KodraTokenKind.START,
+        KodraTokenKind.COMPUTED, KodraTokenKind.SCREEN, KodraTokenKind.COMPONENT,
+        KodraTokenKind.STATE, KodraTokenKind.MODULE -> true
+        else -> false
+    }
+
     private fun current(): KodraToken = tokens.getOrElse(pos) { tokens.last() }
+    private fun peekKind(offset: Int): KodraTokenKind = tokens.getOrElse(pos + offset) { tokens.last() }.kind
     private fun previous(): KodraToken = tokens.getOrElse((pos - 1).coerceAtLeast(0)) { current() }
     private fun isAtEnd(): Boolean = current().kind == KodraTokenKind.EOF
     private fun check(kind: KodraTokenKind): Boolean = !isAtEnd() && current().kind == kind
@@ -963,7 +1114,7 @@ class KodraLangParser(
                 KodraTokenKind.FN, KodraTokenKind.LET, KodraTokenKind.CONST, KodraTokenKind.VAR,
                 KodraTokenKind.STRUCT, KodraTokenKind.CLASS, KodraTokenKind.INTERFACE, KodraTokenKind.ENUM,
                 KodraTokenKind.TYPE, KodraTokenKind.SCREEN, KodraTokenKind.COMPONENT, KodraTokenKind.STATE,
-                KodraTokenKind.PLATFORM, KodraTokenKind.IMPORT -> return
+                KodraTokenKind.COMPUTED, KodraTokenKind.APP, KodraTokenKind.PLATFORM, KodraTokenKind.IMPORT -> return
                 else -> advance()
             }
         }

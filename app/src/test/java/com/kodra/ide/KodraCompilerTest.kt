@@ -622,7 +622,103 @@ class KodraCompilerTest {
         assertTrue(docs.diagnosticsRef.any { it.code.contains("3005") })
         assertTrue(docs.changelog.isNotEmpty())
         assertTrue(docs.changelog.first().isLatest)
-        assertEquals("1.4.0", docs.changelog.first().version)
+        assertEquals("1.6.0", docs.changelog.first().version)
+    }
+
+    @Test
+    fun `all flagship native kod templates compile with zero errors and no json`() {
+        val templates = com.kodra.ide.project.NativeDslTemplates.all
+        assertTrue("Expected at least 7 native DSL templates", templates.size >= 7)
+        templates.forEach { tpl ->
+            val files = tpl.buildFiles(tpl.name, "com.example.${tpl.id}")
+            assertTrue("Template '${tpl.id}' must contain kodra.toml", files.containsKey("kodra.toml"))
+            assertTrue("Template '${tpl.id}' must contain src/main.kod", files.containsKey("src/main.kod"))
+            assertTrue("Template '${tpl.id}' must contain zero JSON files", files.keys.none { it.endsWith(".json") })
+            val snap = KodraCompilerPipeline.compile(files)
+            val errors = snap.diagnostics.filter { it.severity == com.kodra.ide.compiler.diagnostics.DiagnosticSeverity.ERROR }.joinToString("\n") { it.formatLine() }
+            assertEquals("Template '${tpl.id}' had compiler errors:\n$errors", 0, snap.errorCount)
+            assertNotNull("Template '${tpl.id}' program null", snap.program)
+            assertTrue("Template '${tpl.id}' generated no Kotlin files", snap.generatedKotlinFiles.isNotEmpty())
+        }
+    }
+
+    @Test
+    fun `completion engine supports kod dsl stdlib members and json structured ops`() {
+        val engine = com.kodra.ide.editor.KodraCompletionEngine
+        val dslSuggestions = engine.suggest(
+            fileName = "src/main/home.kod",
+            text = "screen Home {\n  Col",
+            cursor = 19,
+            prefix = "Col",
+            screenIds = listOf("home"),
+            stateNames = listOf("count"),
+            functionNames = listOf("reset")
+        )
+        assertTrue(dslSuggestions.any { it.label == "Column" })
+
+        val stdMember = engine.suggest(
+            fileName = "src/main/crypto.kod",
+            text = "let h = std.crypto.sha",
+            cursor = 22,
+            prefix = "sha",
+            screenIds = emptyList(),
+            stateNames = emptyList(),
+            functionNames = emptyList()
+        )
+        assertTrue(stdMember.any { it.label == "sha256Hex" })
+
+        val opSuggestions = engine.suggest(
+            fileName = "kodra.json",
+            text = "{ \"op\": \"",
+            cursor = 9,
+            prefix = "op",
+            screenIds = emptyList(),
+            stateNames = emptyList(),
+            functionNames = emptyList()
+        )
+        assertTrue(opSuggestions.any { it.label == "op:gte" })
+    }
+
+    @Test
+    fun `auto fix engine fixes trailing commas nullable types and missing state`() {
+        val engine = com.kodra.ide.editor.KodraAutoFixEngine
+        val badJson = """{ "a": 1, }"""
+        val (fixedJson, count) = engine.applyAllForFile("kodra.json", badJson, emptyList())
+        assertEquals(1, count)
+        assertEquals("""{ "a": 1 }""", fixedJson)
+
+        val nullDiag = com.kodra.ide.compiler.diagnostics.Diagnostic(
+            severity = com.kodra.ide.compiler.diagnostics.DiagnosticSeverity.ERROR,
+            stage = com.kodra.ide.compiler.diagnostics.CompilerStage.TYPE_CHECK,
+            code = "KDR3002",
+            message = "Non-nullable state 'note' cannot be initialized to null.",
+            span = com.kodra.ide.compiler.diagnostics.SourceSpan("kodra.json", 1, 1)
+        )
+        val nullSrc = """"note": { "type": "string", "initial": null }"""
+        val nullFix = engine.fixesForDiagnostic(nullDiag, nullSrc).firstOrNull()
+        assertNotNull(nullFix)
+        assertTrue(nullFix!!.apply(nullSrc)!!.contains(""""type": "string?""""))
+
+        val stateDiag = com.kodra.ide.compiler.diagnostics.Diagnostic(
+            severity = com.kodra.ide.compiler.diagnostics.DiagnosticSeverity.ERROR,
+            stage = com.kodra.ide.compiler.diagnostics.CompilerStage.SEMANTIC,
+            code = "KDR2045",
+            message = "Undefined state variable 'isDarkMode'.",
+            span = com.kodra.ide.compiler.diagnostics.SourceSpan("kodra.json", 1, 1)
+        )
+        val manifest = """{ "state": {}, "screens": [] }"""
+        val stateFix = engine.fixesForDiagnostic(stateDiag, manifest).firstOrNull()
+        assertNotNull(stateFix)
+        val patched = stateFix!!.apply(manifest)!!
+        assertTrue(patched.contains(""""isDarkMode""""))
+        assertTrue(patched.contains(""""boolean""""))
+
+        val blocks = com.kodra.ide.ai.KodraAiViewModel.extractCodeBlocks(
+            "Here you go:\n```kod // file: src/main/about.kod\nscreen About {}\n```"
+        )
+        assertEquals(1, blocks.size)
+        assertEquals("src/main/about.kod", blocks.first().suggestedPath)
+        assertEquals("screen About {}", blocks.first().code.trim())
     }
 
     @Test

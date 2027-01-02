@@ -169,7 +169,7 @@ fun DashboardScreen(
                                     color = MaterialTheme.colorScheme.onBackground
                                 )
                                 Text(
-                                    text = "JSON → AST → IR → Kotlin → Android",
+                                    text = ".kod / JSON → IR → Android & iOS • AI",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.primary
                                 )
@@ -252,7 +252,7 @@ fun DashboardScreen(
                                 }
                                 Column {
                                     Text(
-                                        text = "Build native Android apps from Kodra JSON",
+                                        text = "Build native apps with Kodra & AI Vibecode",
                                         style = MaterialTheme.typography.headlineSmall,
                                         color = Color(0xFFF1F5F9),
                                         maxLines = 2
@@ -341,7 +341,7 @@ fun DashboardScreen(
                                 Column {
                                     Text("Changelog", style = MaterialTheme.typography.titleSmall)
                                     Text(
-                                        "Latest v1.4.0 notes",
+                                        "Latest v${com.kodra.ide.docs.KodraDocsRepository.changelog.firstOrNull()?.version ?: KodraSpec.SPEC_VERSION} notes",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,

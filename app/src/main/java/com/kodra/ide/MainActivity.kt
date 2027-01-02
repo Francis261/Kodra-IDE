@@ -19,6 +19,8 @@ import androidx.compose.runtime.setValue
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.kodra.ide.ai.KodraAiViewModel
+import com.kodra.ide.ai.configureAppCheck
 import com.kodra.ide.ui.screens.DashboardScreen
 import com.kodra.ide.ui.screens.DocsScreen
 import com.kodra.ide.ui.screens.DocsTab
@@ -39,9 +41,12 @@ private enum class RootRoute {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        configureAppCheck(this, intent)
         enableEdgeToEdge()
         setContent {
             val vm: KodraIdeViewModel = viewModel()
+            val aiVm: KodraAiViewModel = viewModel()
+            val aiState by aiVm.uiState.collectAsStateWithLifecycle()
             val settings by vm.settings.collectAsStateWithLifecycle()
             val projects by vm.projects.collectAsStateWithLifecycle()
             val buildHistory by vm.buildHistory.collectAsStateWithLifecycle()
@@ -215,7 +220,36 @@ class MainActivity : ComponentActivity() {
                         onExportZip = vm::exportGradleProjectZip,
                         onShareBundle = vm::requestShareLastBundle,
                         onExecuteTerminal = vm::runTerminalCommand,
-                        onClearTerminal = vm::clearTerminal
+                        onClearTerminal = vm::clearTerminal,
+                        aiState = aiState,
+                        onApplyAutoFix = vm::applyAutoFix,
+                        onApplyAllAutoFixes = vm::applyAllAutoFixes,
+                        onAskAiToFix = vm::askAiToFix,
+                        onRunTests = vm::runProjectTests,
+                        onExportIos = vm::exportIosProject,
+                        onSendAiPrompt = { prompt ->
+                            val diagSummary = workspace.compilation?.diagnostics
+                                ?.take(12)
+                                ?.joinToString("\n") { it.formatLine() }
+                            aiVm.sendPrompt(
+                                userMessage = prompt,
+                                projectName = workspace.activeProject?.name ?: "KodraProject",
+                                activeFilePath = workspace.activeFilePath,
+                                activeFileContent = workspace.activeEditorTab?.content,
+                                diagnosticsSummary = diagSummary,
+                                projectFileList = workspace.fileTree.filter { !it.isDirectory }.map { it.relativePath }
+                            )
+                        },
+                        onCancelAi = aiVm::cancelGeneration,
+                        onClearAiChat = aiVm::clearChat,
+                        onDismissAiError = aiVm::dismissError,
+                        onConsumePendingAiPrompt = vm::consumePendingAiPrompt,
+                        onApplyAiCode = vm::applyAiCodeToFile,
+                        onCreateAiFile = vm::createFileFromAi,
+                        onInsertAiSnippet = vm::insertAiSnippet,
+                        onPreviewMigration = vm::previewLegacyMigration,
+                        onApplyMigration = vm::applyLegacyMigration,
+                        onDismissMigration = vm::dismissMigrationPreview
                     )
 
                     RootRoute.SETTINGS -> SettingsScreen(

@@ -21,6 +21,8 @@ data class IdeSettings(
     val showLineNumbers: Boolean = true,
     val showMinimap: Boolean = true,
     val syntaxHighlighting: Boolean = true,
+    val autoComplete: Boolean = true,
+    val autoFixHints: Boolean = true,
     val optimizerEnabled: Boolean = true,
     val defaultBuildType: String = "DEBUG",
     val remoteBuildServerUrl: String = "",
@@ -40,6 +42,8 @@ class IdeSettingsStore(private val context: Context) {
         val LINE_NUMBERS = booleanPreferencesKey("show_line_numbers")
         val MINIMAP = booleanPreferencesKey("show_minimap")
         val SYNTAX_HIGHLIGHT = booleanPreferencesKey("syntax_highlighting")
+        val AUTO_COMPLETE = booleanPreferencesKey("auto_complete")
+        val AUTO_FIX_HINTS = booleanPreferencesKey("auto_fix_hints")
         val OPTIMIZER_ENABLED = booleanPreferencesKey("optimizer_enabled")
         val DEFAULT_BUILD_TYPE = stringPreferencesKey("default_build_type")
         val REMOTE_SERVER_URL = stringPreferencesKey("remote_build_server_url")
@@ -58,6 +62,8 @@ class IdeSettingsStore(private val context: Context) {
             showLineNumbers = prefs[Keys.LINE_NUMBERS] ?: true,
             showMinimap = prefs[Keys.MINIMAP] ?: true,
             syntaxHighlighting = prefs[Keys.SYNTAX_HIGHLIGHT] ?: true,
+            autoComplete = prefs[Keys.AUTO_COMPLETE] ?: true,
+            autoFixHints = prefs[Keys.AUTO_FIX_HINTS] ?: true,
             optimizerEnabled = prefs[Keys.OPTIMIZER_ENABLED] ?: true,
             defaultBuildType = prefs[Keys.DEFAULT_BUILD_TYPE] ?: "DEBUG",
             remoteBuildServerUrl = prefs[Keys.REMOTE_SERVER_URL] ?: "",
@@ -78,6 +84,8 @@ class IdeSettingsStore(private val context: Context) {
                 showLineNumbers = prefs[Keys.LINE_NUMBERS] ?: true,
                 showMinimap = prefs[Keys.MINIMAP] ?: true,
                 syntaxHighlighting = prefs[Keys.SYNTAX_HIGHLIGHT] ?: true,
+                autoComplete = prefs[Keys.AUTO_COMPLETE] ?: true,
+                autoFixHints = prefs[Keys.AUTO_FIX_HINTS] ?: true,
                 optimizerEnabled = prefs[Keys.OPTIMIZER_ENABLED] ?: true,
                 defaultBuildType = prefs[Keys.DEFAULT_BUILD_TYPE] ?: "DEBUG",
                 remoteBuildServerUrl = prefs[Keys.REMOTE_SERVER_URL] ?: "",
@@ -94,6 +102,8 @@ class IdeSettingsStore(private val context: Context) {
             prefs[Keys.LINE_NUMBERS] = updated.showLineNumbers
             prefs[Keys.MINIMAP] = updated.showMinimap
             prefs[Keys.SYNTAX_HIGHLIGHT] = updated.syntaxHighlighting
+            prefs[Keys.AUTO_COMPLETE] = updated.autoComplete
+            prefs[Keys.AUTO_FIX_HINTS] = updated.autoFixHints
             prefs[Keys.OPTIMIZER_ENABLED] = updated.optimizerEnabled
             prefs[Keys.DEFAULT_BUILD_TYPE] = updated.defaultBuildType
             prefs[Keys.REMOTE_SERVER_URL] = updated.remoteBuildServerUrl.trim()

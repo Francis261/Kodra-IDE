@@ -28,6 +28,7 @@ import com.kodra.ide.core.ImportKind
 import com.kodra.ide.core.KodraFileFormats
 import com.kodra.ide.core.KodraFormatValidator
 import com.kodra.ide.core.KodraSourceDiscovery
+import com.kodra.ide.core.KodraTomlManifest
 import com.kodra.ide.core.LockfileInfo
 import com.kodra.ide.core.ModuleManifestInfo
 import com.kodra.ide.language.KodraSpec
@@ -79,9 +80,9 @@ object KodraParser {
             diagnostics.error(
                 code = "KDR1001",
                 stage = CompilerStage.PARSER,
-                message = "No 'kodra.json' manifest or '.kod' source file found in project.",
-                span = SourceSpan.unknown(KodraFileFormats.MANIFEST_FILE),
-                hint = "Create a kodra.json manifest and src/main/main.kod at the project root."
+                message = "No 'kodra.toml', 'kodra.json', or '.kod' source file found in project.",
+                span = SourceSpan.unknown(KodraFileFormats.TOML_MANIFEST_FILE),
+                hint = "Create a kodra.toml manifest and src/main.kod at the project root."
             )
             return null
         }
@@ -89,6 +90,22 @@ object KodraParser {
         // Guard against passing a .kpkg archive as the manifest/source entry
         if (!KodraFormatValidator.validateNotArchiveAsSource(manifestEntry.key, diagnostics)) {
             return null
+        }
+
+        val isTomlManifest = manifestEntry.key.lowercase().endsWith(KodraFileFormats.TOML_MANIFEST_FILE)
+        val isStandaloneKod = manifestEntry.key.lowercase().endsWith(KodraFileFormats.SOURCE_EXT) &&
+            KodraSourceFormat.detect(manifestEntry.value) == KodraSourceFormat.KODRA_LANG
+        if (isTomlManifest || isStandaloneKod) {
+            return parseNativeProject(
+                manifestKey = manifestEntry.key,
+                manifestContent = manifestEntry.value,
+                isTomlManifest = isTomlManifest,
+                normalizedFiles = normalizedFiles,
+                discovered = discovered,
+                parsedModules = parsedModules,
+                activeLockfile = activeLockfile,
+                diagnostics = diagnostics
+            )
         }
 
         val manifestNode = JsonParser(manifestEntry.key, manifestEntry.value, diagnostics).parse()
@@ -301,6 +318,9 @@ object KodraParser {
             stateList.addAll(lowered.state)
             functionsList.addAll(lowered.functions)
             screensList.addAll(lowered.screens)
+            if (bottomNavList.isEmpty() && lowered.navItems.isNotEmpty()) {
+                bottomNavList.addAll(lowered.navItems)
+            }
         }
 
         // Also validate build.kodra.json if present for syntax errors
@@ -331,6 +351,118 @@ object KodraParser {
             models = modelsList,
             enums = enumsList,
             bottomNav = bottomNavList,
+            langFiles = parsedLangFiles
+        )
+    }
+
+    private fun parseNativeProject(
+        manifestKey: String,
+        manifestContent: String,
+        isTomlManifest: Boolean,
+        normalizedFiles: Map<String, String>,
+        discovered: com.kodra.ide.core.DiscoveredProjectFiles,
+        parsedModules: Map<String, ModuleManifestInfo>,
+        activeLockfile: LockfileInfo?,
+        diagnostics: DiagnosticBag
+    ): KodraProgram? {
+        val tomlConfig = if (isTomlManifest) {
+            KodraTomlManifest.parse(manifestKey, manifestContent, diagnostics)
+        } else null
+
+        val dependencyGraph = linkedMapOf<String, MutableList<String>>()
+        val parsedLangFiles = mutableListOf<KodraLangFile>()
+
+        val kodSourcePaths = (discovered.sourceFiles + discovered.legacySourceFiles)
+            .distinct()
+            .filter { path ->
+                val content = normalizedFiles[path].orEmpty()
+                KodraSourceFormat.detect(content) == KodraSourceFormat.KODRA_LANG
+            }
+            .sorted()
+
+        kodSourcePaths.forEach { path ->
+            val content = normalizedFiles[path] ?: return@forEach
+            val langFile = KodraLangParser.parse(path, content, diagnostics)
+            parsedLangFiles.add(langFile)
+            langFile.imports.forEach { imp ->
+                val resolved = KodraSourceDiscovery.resolveImport(
+                    specifier = imp.source,
+                    fromFile = path,
+                    projectFiles = normalizedFiles.keys,
+                    modules = parsedModules,
+                    lockfile = activeLockfile
+                )
+                if (resolved.kind == ImportKind.UNRESOLVED) {
+                    diagnostics.error(
+                        code = "KDR1094",
+                        stage = CompilerStage.PARSER,
+                        message = "Unresolved import '${imp.source}' in '$path'.",
+                        span = imp.span
+                    )
+                } else if (resolved.targetPath != null && KodraFileFormats.isSourceFile(resolved.targetPath)) {
+                    dependencyGraph.getOrPut(path) { mutableListOf() }.add(resolved.targetPath)
+                }
+            }
+        }
+
+        if (dependencyGraph.isNotEmpty()) {
+            KodraSourceDiscovery.detectCircularImports(dependencyGraph, diagnostics)
+        }
+
+        if (parsedLangFiles.isEmpty()) {
+            diagnostics.error(
+                code = "KDR1001",
+                stage = CompilerStage.PARSER,
+                message = "No '.kod' source files found alongside '$manifestKey'.",
+                span = SourceSpan.unknown(manifestKey),
+                hint = "Create src/main.kod with your app(), state, and screen declarations."
+            )
+            return null
+        }
+
+        KodraLangSemanticAnalyzer.analyze(
+            langFiles = parsedLangFiles,
+            diagnostics = diagnostics,
+            projectFiles = normalizedFiles.keys,
+            modules = parsedModules,
+            lockfile = activeLockfile
+        )
+        val lowered = KodraLangLowering.lower(parsedLangFiles, diagnostics)
+
+        val rootSpan = tomlConfig?.span ?: parsedLangFiles.first().span
+        val appName = tomlConfig?.app?.name ?: lowered.appName ?: "Kodra App"
+        val defaultPkg = "com.kodra.${appName.lowercase().filter { it.isLetterOrDigit() }.ifEmpty { "app" }}"
+        val baseApp = tomlConfig?.app ?: KodraAppConfig(
+            name = appName,
+            packageName = defaultPkg,
+            versionName = "1.0.0",
+            versionCode = 1,
+            minSdk = 24,
+            startScreen = lowered.startScreen ?: lowered.screens.firstOrNull()?.id ?: "home",
+            span = rootSpan
+        )
+        val resolvedStart = when {
+            lowered.startScreen != null && lowered.screens.any { it.id == lowered.startScreen } -> lowered.startScreen
+            lowered.screens.any { it.id == baseApp.startScreen } -> baseApp.startScreen
+            lowered.screens.isNotEmpty() -> lowered.screens.first().id
+            else -> baseApp.startScreen
+        }
+        val resolvedApp = baseApp.copy(startScreen = resolvedStart)
+        val theme = tomlConfig?.theme ?: KodraThemeConfig(span = rootSpan)
+        val bottomNav = tomlConfig?.bottomNav?.takeIf { it.isNotEmpty() } ?: lowered.navItems
+
+        return KodraProgram(
+            specVersion = tomlConfig?.specVersion ?: KodraSpec.SPEC_VERSION,
+            app = resolvedApp,
+            theme = theme,
+            state = lowered.state,
+            functions = lowered.functions,
+            screens = lowered.screens,
+            span = rootSpan,
+            onAppStart = emptyList(),
+            models = lowered.models,
+            enums = lowered.enums,
+            bottomNav = bottomNav,
             langFiles = parsedLangFiles
         )
     }

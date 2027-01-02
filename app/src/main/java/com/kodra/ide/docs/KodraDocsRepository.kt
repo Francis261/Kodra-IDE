@@ -59,19 +59,54 @@ object KodraDocsRepository {
         listOf(
             // ── OVERVIEW ─────────────────────────────────────────────────
             DocSection(
+                id = "native_dsl",
+                category = DocCategory.OVERVIEW,
+                title = "Native Kodra DSL & kodra.toml (v1.6)",
+                summary = "Write entire mobile apps in pure .kod source files configured by a clean kodra.toml manifest — no JSON UI trees or JSON action objects required. Legacy kodra.json projects stay supported and can be migrated with `kodra migrate-dsl`.",
+                bullets = listOf(
+                    "Keywords: app, navigation, start, screen, component, state, computed, let, var, const, fun/fn, class/init, struct, enum, interface, when/match, if/else, for/in, while, try/catch, async/await.",
+                    "Declarative UI DSL supports named arguments and trailing blocks: column(padding = 20, spacing = 16) { heading(value = \"Hi\"); button(\"Send\", variant = \"primary\") { navigate(Transfer) } }.",
+                    "Pipeline: kodra.toml + .kod → KodraLexer → KodraLangParser → KodraLangSemanticAnalyzer → KodraLangLowering → SemanticAnalyzer → Typed IR → Optimizer → Kotlin Compose / SwiftUI.",
+                    "Flagship templates: NovaBank Fintech, VoltMart E-Commerce, OrbitDash 2D Game, VeloCube 3D Math, PulseChat, AuthGate, and LedgerNotes."
+                ),
+                codeTitle = "src/main.kod",
+                code = """
+                    app NovaBank {
+                        start Home
+                        navigation {
+                            screen Home(label = "Home", icon = "home")
+                        }
+                    }
+
+                    state balance: Double = 250000.0
+                    computed formatted = "$${'$'}{balance}"
+
+                    screen Home {
+                        column(padding = 20, spacing = 16) {
+                            heading(value = "Welcome back")
+                            text(value = formatted, size = 24)
+                            button("Send Money", variant = "primary") {
+                                balance -= 500.0
+                                toast("Transfer sent!")
+                            }
+                        }
+                    }
+                """.trimIndent()
+            ),
+            DocSection(
                 id = "quickstart",
                 category = DocCategory.OVERVIEW,
-                title = "Your First Kodra App (v$specVersion)",
-                summary = "Every Kodra project starts with a kodra.json manifest declaring app metadata, theme colors, persistent typed state, lifecycle hooks, reusable functions, and native Android screens.",
+                title = "Legacy JSON Schema Quickstart (v$specVersion)",
+                summary = "Existing kodra.json projects remain 100% supported. Run `kodra migrate-dsl` in the terminal to convert any JSON project into pure native kodra.toml + .kod files.",
                 bullets = listOf(
-                    "Pipeline: JSON → Parser → AST → Semantic/TypeCheck → Typed IR v$specVersion → Optimizer → Kotlin Compose / On-Device APK.",
-                    "Multi-file projects automatically load src/main/*.kod (official source extension), modules/*/*.kmod, and legacy *.kodra files alongside kodra.json.",
-                    "Tap Play in the Workspace for live IR preview (with Log Console), or Build to compile a real signed APK on-device."
+                    "Pipeline: .kod / JSON → Lexer/Parser → AST → Semantic/TypeCheck → Typed IR v$specVersion → Optimizer (incl. CSE) → Kotlin Compose / APK & SwiftUI.",
+                    "Multi-file projects automatically load src/*.kod, src/main/*.kod, modules/*/*.kmod, tests/*_test.kod, and legacy *.kodra files alongside kodra.toml or kodra.json.",
+                    "Use Smart Auto-Complete, one-tap Auto-Fix, AI Vibecode (Gemini via Firebase AI Logic), Play preview, or Build APK / Export iOS right from Workspace."
                 ),
                 codeTitle = "kodra.json",
                 code = """
                     {
-                      "kodra": { "version": "1.3" },
+                      "kodra": { "version": "1.4" },
                       "app": {
                         "name": "Quick Counter",
                         "package": "com.example.counter",
@@ -112,7 +147,32 @@ object KodraDocsRepository {
                     "Unreachable code elimination: strips dead instructions after return, break, or continue in the same block.",
                     "Dead function elimination: drops unreferenced functions transitively across InvokeFn and expression calls.",
                     "Unreachable screen elimination (v1.4): BFS from startScreen and bottomNav drops unreferenced screens.",
+                    "Common Subexpression Elimination (CSE): deduplicates identical pure expressions into shared IR temporaries.",
                     "Dead widget/branch/loop removal & string concat merging."
+                )
+            ),
+            DocSection(
+                id = "stdlib_16",
+                category = DocCategory.OVERVIEW,
+                title = "Standard Library (16 std.* Modules)",
+                summary = "Modular, platform-neutral standard libraries shared by the compiler, CLI, registry, and IDE autocomplete.",
+                bullets = listOf(
+                    "Pure modules: std.core, std.collections, std.math, std.string, std.io, std.json, std.time, std.crypto (JDK SHA-256/512, HMAC, SecureRandom, Base64), std.async, std.concurrent, std.logging, std.testing.",
+                    "Capability-gated modules: std.fs (storage), std.net & std.http (networking), std.database (sqlite).",
+                    "Run `kodra stdlib` in the Terminal to browse all 16 modules and exported functions."
+                )
+            ),
+            DocSection(
+                id = "devtools_ios_ai",
+                category = DocCategory.OVERVIEW,
+                title = "DevTools, iOS Export & AI Vibecode",
+                summary = "Full developer workflow inside Kodra IDE backed by the real compiler and Firebase AI Logic.",
+                bullets = listOf(
+                    "Smart Auto-Complete: context-aware suggestions for .kod DSL, JSON schema, std.* members, structured ops, .kmod/.klock, and Kotlin.",
+                    "Auto-Fix: one-tap single fix and batch Fix All in Editor and Inspector Problems tab, plus Ask AI to Fix.",
+                    "AI Vibecode: Gemini streaming assistant via Firebase AI Logic + App Check (no API key) with Apply, New File, Insert, and Copy cards.",
+                    "Testing & Profiling: run `kodra test`, `kodra report`, `kodra sourcemap`, and inspect Caps/Tests/Report tabs.",
+                    "iOS Export: generate Swift/SwiftUI Xcode project files (`kodra export ios` / Build tab). Signing .ipa requires macOS + Xcode."
                 )
             ),
 
@@ -176,6 +236,24 @@ object KodraDocsRepository {
                     "value": "Bonus: ${'$'}{computeBonus(score)}"
                     "value": "Tier: ${'$'}{score >= 50 ? \"Gold\" : \"Starter\"}"
                     "visibleIf": "${'$'}{len(tags) > 0 && !isEmpty(user.name)}"
+                """.trimIndent()
+            ),
+            DocSection(
+                id = "structured_ops",
+                category = DocCategory.TYPES,
+                title = "Structured JSON Expressions (op Nodes)",
+                summary = "Alongside backward-compatible \${expr} strings, JSON manifests accept typed structured AST expression objects.",
+                bullets = listOf(
+                    "Arithmetic & logic: add, sub, mul, div, mod, eq, neq, gt, gte, lt, lte, and, or, not, neg.",
+                    "Data & calls: const, var, if, call, member, index, object."
+                ),
+                codeTitle = "Structured Expression Example",
+                code = """
+                    {
+                      "op": "gte",
+                      "left": { "op": "add", "left": { "op": "var", "name": "count" }, "right": { "op": "const", "value": 1 } },
+                      "right": { "op": "const", "value": 10 }
+                    }
                 """.trimIndent()
             ),
 
@@ -321,10 +399,36 @@ object KodraDocsRepository {
 
     val changelog: List<ChangelogRelease> = listOf(
         ChangelogRelease(
+            version = "1.6.0",
+            date = "2027-01-02",
+            title = "Native .kod Language Migration, kodra.toml & Flagship Templates",
+            isLatest = true,
+            highlights = listOf(
+                ChangelogEntry(ChangeKind.ADDED, "Native `kodra.toml` manifest parser & serializer replacing required `kodra.json` (legacy JSON remains fully backward compatible)."),
+                ChangelogEntry(ChangeKind.ADDED, "Expanded native `.kod` DSL: `fun`/`when` aliases, `computed`, `app { start; navigation {} }`, screen-local `state`/`computed`/`fun`, named widget args, class `init`, and dotted imports."),
+                ChangelogEntry(ChangeKind.ADDED, "Non-destructive AST-based JSON-to-.kod migrator (`KodraJsonToDslMigrator` + `kodra migrate-dsl [--apply]` terminal command)."),
+                ChangelogEntry(ChangeKind.ADDED, "7 pure-`.kod` showcase templates: NovaBank Fintech, VoltMart E-Commerce, OrbitDash 2D Game, VeloCube 3D Math, PulseChat, AuthGate, and LedgerNotes."),
+                ChangelogEntry(ChangeKind.IMPROVED, "Updated syntax highlighter (TOML + new keywords), autocomplete snippets, AI Vibecode system prompt, and project opener to prioritize `.kod` + `kodra.toml`.")
+            )
+        ),
+        ChangelogRelease(
+            version = "1.5.0",
+            date = "2027-01-02",
+            title = "AI Vibecode, Smart Auto-Complete, Auto-Fix & Phase 4–9 Ecosystem Sync",
+            isLatest = false,
+            highlights = listOf(
+                ChangelogEntry(ChangeKind.ADDED, "AI Vibecode Studio powered by Gemini via Firebase AI Logic + App Check (no API key) with streaming replies and Apply, New File, Insert, and Copy code cards."),
+                ChangelogEntry(ChangeKind.ADDED, "Smart Auto-Complete engine across .kod DSL, JSON schema, std.* member exports, structured op nodes, .kmod/.klock, and Kotlin with manual Suggest toggle."),
+                ChangelogEntry(ChangeKind.ADDED, "Deterministic in-place Auto-Fix (single Fix + batch Fix All + Ask AI to Fix) wired into both the Editor toolbar and Inspector Problems tab."),
+                ChangelogEntry(ChangeKind.ADDED, "Inspector Caps, Tests, and Report tabs, Build panel iOS SwiftUI export & Run Tests actions, and `kodra stdlib` terminal command (16 modules)."),
+                ChangelogEntry(ChangeKind.IMPROVED, "Synced IDE docs, Settings toggles, Preview v1.4 badge, Dashboard changelog label, and optimizer CSE reporting with Phases 4–9.")
+            )
+        ),
+        ChangelogRelease(
             version = "1.4.0",
             date = "2027-01-01",
             title = "Generics, Models, Enums, HOFs, bottomNav, Device Actions & Split Preview",
-            isLatest = true,
+            isLatest = false,
             highlights = listOf(
                 ChangelogEntry(ChangeKind.ADDED, "Generic collections (array<T>, object<K, V> with KDR3003/KDR3004) plus user-defined models (structs) and enums (KDR1024–KDR1027, KDR2032, KDR3005)."),
                 ChangelogEntry(ChangeKind.ADDED, "8 higher-order collection built-ins: map, filter, find, sortBy, reduce, distinct, reverse, and slice (35 built-ins total)."),

@@ -8,6 +8,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -77,7 +78,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -102,12 +107,15 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ceil
+import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlin.math.sin
 import kotlin.math.sqrt
+import kotlin.math.tan
 
 data class PreviewLogEntry(
     val id: Long,
@@ -158,9 +166,22 @@ fun KodraLivePreviewCanvas(
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
 
+    val computedSlots = remember(ir.stateSlots) { ir.stateSlots.filter { it.isComputed } }
+    val computedNames = remember(computedSlots) { computedSlots.map { it.name }.toSet() }
     val state = remember(ir.packageName, ir.stateSlots, resetToken) {
         mutableStateMapOf<String, Any?>().apply {
-            ir.stateSlots.forEach { slot -> put(slot.name, evalExpr(slot.initial, emptyMap(), emptyMap())) }
+            ir.stateSlots.filter { !it.isComputed }.forEach { slot -> put(slot.name, evalExpr(slot.initial, this, emptyMap())) }
+            repeat(2) {
+                ir.stateSlots.filter { it.isComputed }.forEach { slot -> put(slot.name, evalExpr(slot.initial, this, emptyMap())) }
+            }
+        }
+    }
+    fun recomputeDerived() {
+        if (computedSlots.isEmpty()) return
+        repeat(2) {
+            computedSlots.forEach { slot ->
+                state[slot.name] = evalExpr(slot.initial, state, emptyMap())
+            }
         }
     }
     var currentScreenId by remember(ir.packageName, ir.startScreen, resetToken) { mutableStateOf(ir.startScreen) }
@@ -265,31 +286,45 @@ fun KodraLivePreviewCanvas(
                     }
                 }
                 is IrInstruction.StoreState -> {
-                    state[ins.name] = evalExpr(ins.value, state, locals, userFnEval, depth)
+                    if (ins.name !in computedNames) {
+                        state[ins.name] = evalExpr(ins.value, state, locals, userFnEval, depth)
+                    }
                 }
                 is IrInstruction.AddState -> {
-                    val delta = (evalExpr(ins.delta, state, locals, userFnEval, depth) as? Number)?.toDouble() ?: 0.0
-                    assignNumeric(ins.name) { it + delta }
+                    if (ins.name !in computedNames) {
+                        val delta = (evalExpr(ins.delta, state, locals, userFnEval, depth) as? Number)?.toDouble() ?: 0.0
+                        assignNumeric(ins.name) { it + delta }
+                    }
                 }
                 is IrInstruction.SubState -> {
-                    val delta = (evalExpr(ins.delta, state, locals, userFnEval, depth) as? Number)?.toDouble() ?: 0.0
-                    assignNumeric(ins.name) { it - delta }
+                    if (ins.name !in computedNames) {
+                        val delta = (evalExpr(ins.delta, state, locals, userFnEval, depth) as? Number)?.toDouble() ?: 0.0
+                        assignNumeric(ins.name) { it - delta }
+                    }
                 }
                 is IrInstruction.MulState -> {
-                    val factor = (evalExpr(ins.factor, state, locals, userFnEval, depth) as? Number)?.toDouble() ?: 1.0
-                    assignNumeric(ins.name) { it * factor }
+                    if (ins.name !in computedNames) {
+                        val factor = (evalExpr(ins.factor, state, locals, userFnEval, depth) as? Number)?.toDouble() ?: 1.0
+                        assignNumeric(ins.name) { it * factor }
+                    }
                 }
                 is IrInstruction.DivState -> {
-                    val divisor = (evalExpr(ins.divisor, state, locals, userFnEval, depth) as? Number)?.toDouble() ?: 0.0
-                    if (divisor != 0.0) assignNumeric(ins.name) { it / divisor }
+                    if (ins.name !in computedNames) {
+                        val divisor = (evalExpr(ins.divisor, state, locals, userFnEval, depth) as? Number)?.toDouble() ?: 0.0
+                        if (divisor != 0.0) assignNumeric(ins.name) { it / divisor }
+                    }
                 }
                 is IrInstruction.ModState -> {
-                    val divisor = (evalExpr(ins.divisor, state, locals, userFnEval, depth) as? Number)?.toDouble() ?: 0.0
-                    if (divisor != 0.0) assignNumeric(ins.name) { it % divisor }
+                    if (ins.name !in computedNames) {
+                        val divisor = (evalExpr(ins.divisor, state, locals, userFnEval, depth) as? Number)?.toDouble() ?: 0.0
+                        if (divisor != 0.0) assignNumeric(ins.name) { it % divisor }
+                    }
                 }
                 is IrInstruction.ToggleState -> {
-                    val cur = (state[ins.name] as? Boolean) ?: false
-                    state[ins.name] = !cur
+                    if (ins.name !in computedNames) {
+                        val cur = (state[ins.name] as? Boolean) ?: false
+                        state[ins.name] = !cur
+                    }
                 }
                 is IrInstruction.ArrayPush -> {
                     val cur = (state[ins.name] as? List<*>) ?: emptyList<Any?>()
@@ -335,7 +370,8 @@ fun KodraLivePreviewCanvas(
                     emitLog(ins.level, msg)
                 }
                 is IrInstruction.ResetAllState -> {
-                    ir.stateSlots.forEach { slot -> state[slot.name] = evalExpr(slot.initial, emptyMap(), emptyMap()) }
+                    ir.stateSlots.filter { !it.isComputed }.forEach { slot -> state[slot.name] = evalExpr(slot.initial, state, emptyMap()) }
+                    recomputeDerived()
                 }
                 is IrInstruction.InvokeFn -> {
                     if (depth > MAX_CALL_DEPTH) {
@@ -583,6 +619,7 @@ fun KodraLivePreviewCanvas(
 
     fun dispatchActions(instructions: List<IrInstruction>, locals: Map<String, Any?> = emptyMap()) {
         runInstructions(instructions, locals, 0)
+        recomputeDerived()
         notifySnapshot()
     }
 
@@ -685,8 +722,11 @@ fun KodraLivePreviewCanvas(
                                 contentColor = contentColor,
                                 onAction = { insList, locals -> dispatchActions(insList, locals) },
                                 onStateEdit = { key, value ->
-                                    state[key] = value
-                                    notifySnapshot()
+                                    if (key !in computedNames) {
+                                        state[key] = value
+                                        recomputeDerived()
+                                        notifySnapshot()
+                                    }
                                 }
                             )
                         }
@@ -1256,6 +1296,136 @@ private fun RenderIrWidget(
                     }
                     w.children.forEach { child ->
                         RenderIrWidget(child, state, fnEval, primary, surface, contentColor, onAction, onStateEdit)
+                    }
+                }
+            }
+        }
+        "canvas" -> {
+            val h = (w.heightDp ?: 220).coerceIn(80, 480).dp
+            when (w.id) {
+                "game2d_canvas" -> {
+                    val playerX = (state["playerX"] as? Number)?.toFloat() ?: 50f
+                    val score = (state["score"] as? Number)?.toInt() ?: 0
+                    val combo = (state["combo"] as? Number)?.toInt() ?: 1
+                    val fuel = (state["fuel"] as? Number)?.toFloat() ?: 100f
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(h)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFF0A0612))
+                            .border(1.dp, primary.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                    ) {
+                        val wPx = size.width
+                        val hPx = size.height
+                        for (i in 1..2) {
+                            val lx = wPx * (i / 3f)
+                            drawLine(Color.White.copy(alpha = 0.14f), Offset(lx, 0f), Offset(lx, hPx), 1.5f)
+                        }
+                        val shift = (score % 120).toFloat() / 120f
+                        for (i in 0..18) {
+                            val sx = ((i * 73) % 100) / 100f * wPx
+                            val sy = ((((i * 37) % 100) / 100f) + shift) % 1f * hPx
+                            drawCircle(Color.White.copy(alpha = if (i % 3 == 0) 0.78f else 0.4f), radius = if (i % 3 == 0) 3.2f else 1.8f, center = Offset(sx, sy))
+                        }
+                        val orbX = (((score / 25) % 3) * 0.33f + 0.165f) * wPx
+                        val orbY = (0.18f + shift * 0.55f) * hPx
+                        drawCircle(Color(0xFF22D3EE).copy(alpha = 0.28f), radius = 22f, center = Offset(orbX, orbY))
+                        drawCircle(Color(0xFF22D3EE), radius = 10f, center = Offset(orbX, orbY))
+                        val shipX = (playerX.coerceIn(8f, 92f) / 100f) * wPx
+                        val shipY = hPx * 0.76f
+                        val thrustR = (10f + combo * 2.5f).coerceAtMost(28f)
+                        drawCircle(Color(0xFFEC4899).copy(alpha = 0.45f), radius = thrustR, center = Offset(shipX, shipY + 22f))
+                        val ship = Path().apply {
+                            moveTo(shipX, shipY - 26f)
+                            lineTo(shipX - 18f, shipY + 18f)
+                            lineTo(shipX, shipY + 8f)
+                            lineTo(shipX + 18f, shipY + 18f)
+                            close()
+                        }
+                        drawPath(ship, color = Color(0xFF22D3EE))
+                        drawPath(ship, color = Color.White.copy(alpha = 0.65f), style = Stroke(width = 1.5f))
+                        val fuelFrac = (fuel / 100f).coerceIn(0f, 1f)
+                        drawRect(Color(0xFF1E293B), topLeft = Offset(16f, 14f), size = Size(wPx - 32f, 9f))
+                        drawRect(if (fuelFrac > 0.3f) Color(0xFFEC4899) else Color(0xFFEF4444), topLeft = Offset(16f, 14f), size = Size((wPx - 32f) * fuelFrac, 9f))
+                    }
+                }
+                "scene3d_canvas" -> {
+                    val yawDeg = (state["yawDeg"] as? Number)?.toDouble() ?: 35.0
+                    val pitchDeg = (state["pitchDeg"] as? Number)?.toDouble() ?: 22.0
+                    val zoom = (state["zoom"] as? Number)?.toDouble() ?: 1.4
+                    val fov = (state["fov"] as? Number)?.toDouble() ?: 60.0
+                    val light = (state["lightIntensity"] as? Number)?.toFloat() ?: 85f
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(h)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFF070712))
+                            .border(1.dp, primary.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                    ) {
+                        val cx = size.width / 2f
+                        val cy = size.height / 2f
+                        val gridStep = 28f
+                        var gx = 0f
+                        while (gx <= size.width) {
+                            drawLine(Color.White.copy(alpha = 0.05f), Offset(gx, 0f), Offset(gx, size.height), 1f)
+                            gx += gridStep
+                        }
+                        var gy = 0f
+                        while (gy <= size.height) {
+                            drawLine(Color.White.copy(alpha = 0.05f), Offset(0f, gy), Offset(size.width, gy), 1f)
+                            gy += gridStep
+                        }
+                        val yaw = yawDeg * (Math.PI / 180.0)
+                        val pitch = pitchDeg * (Math.PI / 180.0)
+                        val fovRad = fov.coerceIn(30.0, 110.0) * (Math.PI / 180.0)
+                        val focal = (minOf(size.width, size.height) * 0.44 / tan(fovRad / 2.0)).toFloat() * zoom.toFloat().coerceIn(0.4f, 4f)
+                        val verts = arrayOf(
+                            floatArrayOf(-1f, -1f, -1f), floatArrayOf(1f, -1f, -1f),
+                            floatArrayOf(1f, 1f, -1f), floatArrayOf(-1f, 1f, -1f),
+                            floatArrayOf(-1f, -1f, 1f), floatArrayOf(1f, -1f, 1f),
+                            floatArrayOf(1f, 1f, 1f), floatArrayOf(-1f, 1f, 1f)
+                        )
+                        val proj = verts.map { v ->
+                            val x1 = v[0] * cos(yaw) - v[2] * sin(yaw)
+                            val z1 = v[0] * sin(yaw) + v[2] * cos(yaw)
+                            val y2 = v[1] * cos(pitch) - z1 * sin(pitch)
+                            val z2 = v[1] * sin(pitch) + z1 * cos(pitch) + 4.5
+                            Offset(cx + (x1 / z2 * focal).toFloat(), cy + (y2 / z2 * focal).toFloat())
+                        }
+                        val alpha = (0.35f + (light / 100f) * 0.65f).coerceIn(0.25f, 1f)
+                        val edges = arrayOf(0 to 1, 1 to 2, 2 to 3, 3 to 0, 4 to 5, 5 to 6, 6 to 7, 7 to 4, 0 to 4, 1 to 5, 2 to 6, 3 to 7)
+                        edges.forEachIndexed { idx, (a, b) ->
+                            val edgeColor = if (idx < 4) Color(0xFF8B5CF6) else if (idx < 8) Color(0xFF22D3EE) else Color(0xFFC084FC)
+                            drawLine(edgeColor.copy(alpha = alpha), proj[a], proj[b], strokeWidth = 3f)
+                        }
+                        proj.forEach { p ->
+                            drawCircle(Color(0xFF22D3EE).copy(alpha = alpha), radius = 5f, center = p)
+                        }
+                    }
+                }
+                else -> {
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(h)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFF0F172A))
+                            .border(1.dp, primary.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                    ) {
+                        val step = 32f
+                        var x = 0f
+                        while (x <= size.width) {
+                            drawLine(Color.White.copy(alpha = 0.1f), Offset(x, 0f), Offset(x, size.height), 1f)
+                            x += step
+                        }
+                        var y = 0f
+                        while (y <= size.height) {
+                            drawLine(Color.White.copy(alpha = 0.1f), Offset(0f, y), Offset(size.width, y), 1f)
+                            y += step
+                        }
+                        drawCircle(primary, radius = minOf(size.width, size.height) * 0.28f, style = Stroke(width = 4f))
                     }
                 }
             }

@@ -278,6 +278,10 @@ object KodraTestRunner {
                     val v = stmt.decl.initializer?.let { evalExpr(it, env) }
                     env.define(stmt.decl.name, v)
                 }
+                is KodraStmt.ComputedStmt -> {
+                    env.define(stmt.decl.name, evalExpr(stmt.decl.expression, env))
+                }
+                is KodraStmt.FnStmt -> Unit
                 is KodraStmt.ExprStmt -> evalExpr(stmt.expr, env)
                 is KodraStmt.ReturnStmt -> throw ReturnSignal(stmt.value?.let { evalExpr(it, env) })
                 is KodraStmt.BreakStmt -> throw BreakSignal()
@@ -348,6 +352,7 @@ object KodraTestRunner {
                 is KodraLangExpr.StringLit -> expr.value
                 is KodraLangExpr.BoolLit -> expr.value
                 is KodraLangExpr.NullLit -> null
+                is KodraLangExpr.NamedArg -> evalExpr(expr.value, env)
                 is KodraLangExpr.StringInterp -> buildString {
                     expr.parts.forEach { part ->
                         when (part) {

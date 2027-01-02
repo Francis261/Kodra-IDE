@@ -12,9 +12,16 @@ import com.kodra.ide.builder.BuildRequest
 import com.kodra.ide.builder.BuildResult
 import com.kodra.ide.builder.BuildType
 import com.kodra.ide.builder.ToolchainStatus
+import com.kodra.ide.compiler.diagnostics.Diagnostic
+import com.kodra.ide.compiler.migration.DslMigrationResult
+import com.kodra.ide.compiler.migration.KodraJsonToDslMigrator
 import com.kodra.ide.compiler.parser.JsonFormatter
 import com.kodra.ide.data.db.BuildHistoryEntity
 import com.kodra.ide.data.db.KodraProjectEntity
+import com.kodra.ide.devtools.KodraTestRunner
+import com.kodra.ide.devtools.KodraTestSuiteResult
+import com.kodra.ide.editor.AutoFixAction
+import com.kodra.ide.editor.KodraAutoFixEngine
 import com.kodra.ide.project.ProjectFileEntry
 import com.kodra.ide.project.ProjectTemplates
 import com.kodra.ide.settings.IdeSettings
@@ -37,11 +44,12 @@ import java.io.File
 import java.util.UUID
 
 enum class WorkspaceTab(val label: String) {
-    EDITOR("Editor"),
+    EDITOR("Code"),
     INSPECTOR("Inspect"),
+    AI("AI"),
     BUILD("Build"),
-    TERMINAL("Terminal"),
-    PREVIEW("Preview")
+    TERMINAL("Term"),
+    PREVIEW("Live")
 }
 
 data class EditorTab(
@@ -74,8 +82,14 @@ data class WorkspaceUiState(
     val selectedBuildType: BuildType = BuildType.DEBUG,
     val terminalLines: List<TerminalLine> = emptyList(),
     val commandHistory: List<String> = emptyList(),
-    val isCompilingLive: Boolean = false
+    val isCompilingLive: Boolean = false,
+    val lastTestResult: KodraTestSuiteResult? = null,
+    val lastIosExportSummary: String? = null,
+    val pendingAiPrompt: String? = null,
+    val migrationPreview: DslMigrationResult? = null
 ) {
+    val hasLegacyJsonManifest: Boolean
+        get() = fileTree.any { !it.isDirectory && it.relativePath.equals("kodra.json", ignoreCase = true) }
     val activeEditorTab: EditorTab?
         get() = openTabs.firstOrNull { it.relativePath == activeFilePath }
 }
@@ -178,9 +192,11 @@ class KodraIdeViewModel(application: Application) : AndroidViewModel(application
             val tree = fileManager.listTree(project.id)
             val allFiles = fileManager.readAllSourceFiles(project.id)
             val initialFile = when {
-                allFiles.containsKey("src/main/home.kod") -> "src/main/home.kod"
+                allFiles.containsKey("src/main.kod") -> "src/main.kod"
                 allFiles.containsKey("src/main/main.kod") -> "src/main/main.kod"
+                allFiles.containsKey("src/main/home.kod") -> "src/main/home.kod"
                 allFiles.containsKey("screens/home.kod") -> "screens/home.kod"
+                allFiles.containsKey("kodra.toml") -> "kodra.toml"
                 allFiles.containsKey("screens/home.kodra") -> "screens/home.kodra"
                 allFiles.containsKey("kodra.json") -> "kodra.json"
                 else -> allFiles.keys.firstOrNull { !it.endsWith(".zip") && !it.endsWith(".kpkg") }
@@ -790,6 +806,257 @@ class KodraIdeViewModel(application: Application) : AndroidViewModel(application
     fun clearTerminal() {
         _workspace.update {
             it.copy(terminalLines = listOf(terminalEngine.makeLine("Terminal cleared.", TerminalLineKind.INFO)))
+        }
+    }
+
+    // ── Auto-Fix, Tests, iOS Export & AI Vibecoding ─────────────────────
+    fun applyAutoFix(fix: AutoFixAction) {
+        val project = _workspace.value.activeProject ?: return
+        viewModelScope.launch {
+            val existingTab = _workspace.value.openTabs.firstOrNull { it.relativePath == fix.targetFile }
+            val current = existingTab?.content ?: fileManager.readFile(project.id, fix.targetFile)
+            val updated = fix.apply(current)
+            if (updated == null || updated == current) {
+                _events.tryEmit(IdeEvent.Toast("No automatic change available for '${fix.label}'."))
+                return@launch
+            }
+            if (existingTab != null) {
+                _workspace.update { state ->
+                    state.copy(
+                        openTabs = state.openTabs.map { t ->
+                            if (t.relativePath == fix.targetFile) t.copy(content = updated, isDirty = true) else t
+                        },
+                        activeFilePath = fix.targetFile
+                    )
+                }
+            }
+            fileManager.writeFile(project.id, fix.targetFile, updated)
+            repo.touchProject(project.id)
+            triggerLiveCompile(immediate = true)
+            _events.tryEmit(IdeEvent.Toast("Applied fix: ${fix.label}"))
+        }
+    }
+
+    fun applyAllAutoFixes(targetFile: String? = null) {
+        val ws = _workspace.value
+        val project = ws.activeProject ?: return
+        val diags = ws.compilation?.diagnostics.orEmpty()
+        viewModelScope.launch {
+            val filesToFix = if (targetFile != null) {
+                listOf(targetFile)
+            } else {
+                (diags.map { it.span.file } + listOfNotNull(ws.activeFilePath)).distinct()
+            }
+            var totalApplied = 0
+            for (rel in filesToFix) {
+                val tab = _workspace.value.openTabs.firstOrNull { it.relativePath == rel }
+                val current = tab?.content ?: fileManager.readFile(project.id, rel)
+                if (current.isEmpty()) continue
+                val (updated, count) = KodraAutoFixEngine.applyAllForFile(rel, current, diags)
+                if (count > 0 && updated != current) {
+                    totalApplied += count
+                    fileManager.writeFile(project.id, rel, updated)
+                    if (tab != null) {
+                        _workspace.update { state ->
+                            state.copy(
+                                openTabs = state.openTabs.map { t ->
+                                    if (t.relativePath == rel) t.copy(content = updated, isDirty = false) else t
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+            if (totalApplied > 0) {
+                repo.touchProject(project.id)
+                triggerLiveCompile(immediate = true)
+                _events.tryEmit(IdeEvent.Toast("Applied $totalApplied auto-fix(es)."))
+            } else {
+                _events.tryEmit(IdeEvent.Toast("No automatic fixes matched current diagnostics."))
+            }
+        }
+    }
+
+    fun runProjectTests() {
+        val ws = _workspace.value
+        val project = ws.activeProject ?: return
+        viewModelScope.launch {
+            val files = fileManager.readAllSourceFiles(project.id).toMutableMap().apply {
+                ws.openTabs.forEach { tab -> put(tab.relativePath, tab.content) }
+            }
+            val result = KodraTestRunner.runProjectTests(files)
+            _workspace.update { it.copy(lastTestResult = result) }
+            val summary = if (result.total == 0 && result.parseErrors.isEmpty()) {
+                "No tests found (add fn test_*() under tests/*.kod)."
+            } else {
+                "Tests: ${result.passed}/${result.total} passed (${result.durationMs}ms)"
+            }
+            _events.tryEmit(IdeEvent.Toast(summary))
+        }
+    }
+
+    fun exportIosProject() {
+        val ws = _workspace.value
+        val project = ws.activeProject ?: return
+        viewModelScope.launch {
+            val snap = compileCurrentWorkspace()
+            val ir = snap.optimizedIr ?: snap.rawIr
+            if (ir == null) {
+                _events.tryEmit(IdeEvent.Toast("Fix compiler errors before exporting iOS project."))
+                return@launch
+            }
+            val files = fileManager.readAllSourceFiles(project.id)
+            val extDiag = com.kodra.ide.compiler.diagnostics.DiagnosticBag()
+            val iosExts = com.kodra.ide.core.NativeExtensionParser.discoverAndParse(files, extDiag, ir.minSdk)
+                .filter { it.platform == com.kodra.ide.core.KodraPlatform.IOS }
+            val iosFiles = com.kodra.ide.builder.ios.IosSwiftUiGenerator.generateProject(ir, extensions = iosExts)
+            val exportBase = "exports/ios"
+            iosFiles.forEach { (rel, content) ->
+                fileManager.writeFile(project.id, "$exportBase/$rel", content)
+            }
+            refreshFileTree()
+            val note = "Exported ${iosFiles.size} Swift/SwiftUI file(s) to $exportBase/. Signing .ipa requires macOS + Xcode."
+            _workspace.update { it.copy(compilation = snap, lastIosExportSummary = note) }
+            _events.tryEmit(IdeEvent.Toast("Exported ${iosFiles.size} iOS SwiftUI file(s)."))
+        }
+    }
+
+    fun askAiToFix(diag: Diagnostic? = null) {
+        val ws = _workspace.value
+        val prompt = if (diag != null) {
+            "Fix this compiler diagnostic in ${diag.span.file} (line ${diag.span.line}): [${diag.code}] ${diag.message}" +
+                (diag.hint?.let { " Hint: $it" } ?: "")
+        } else {
+            "Inspect and fix all compiler errors and warnings in the active file, returning the complete corrected file."
+        }
+        _workspace.update { it.copy(activeTab = WorkspaceTab.AI, pendingAiPrompt = prompt) }
+    }
+
+    fun consumePendingAiPrompt() {
+        _workspace.update { it.copy(pendingAiPrompt = null) }
+    }
+
+    fun applyAiCodeToFile(suggestedPath: String?, code: String) {
+        val ws = _workspace.value
+        val project = ws.activeProject ?: return
+        val targetPath = suggestedPath?.trim()?.trimStart('/')?.takeIf { it.isNotBlank() }
+            ?: ws.activeFilePath
+            ?: "src/main/home.kod"
+        viewModelScope.launch {
+            fileManager.writeFile(project.id, targetPath, code)
+            repo.touchProject(project.id)
+            _workspace.update { state ->
+                val exists = state.openTabs.any { it.relativePath == targetPath }
+                val updatedTabs = if (exists) {
+                    state.openTabs.map { t ->
+                        if (t.relativePath == targetPath) t.copy(content = code, isDirty = false) else t
+                    }
+                } else {
+                    state.openTabs + EditorTab(targetPath, code, isDirty = false)
+                }
+                state.copy(
+                    openTabs = updatedTabs,
+                    activeFilePath = targetPath,
+                    activeTab = WorkspaceTab.EDITOR
+                )
+            }
+            refreshFileTree()
+            triggerLiveCompile(immediate = true)
+            _events.tryEmit(IdeEvent.Toast("Applied AI code to $targetPath"))
+        }
+    }
+
+    fun createFileFromAi(suggestedPath: String?, code: String) {
+        val project = _workspace.value.activeProject ?: return
+        val clean = suggestedPath?.trim()?.trimStart('/')?.takeIf { it.isNotBlank() }
+            ?: "src/main/ai_component_${System.currentTimeMillis() % 10000}.kod"
+        viewModelScope.launch {
+            fileManager.writeFile(project.id, clean, code)
+            repo.touchProject(project.id)
+            refreshFileTree()
+            _workspace.update { state ->
+                val exists = state.openTabs.any { it.relativePath == clean }
+                val tabs = if (exists) {
+                    state.openTabs.map { t -> if (t.relativePath == clean) t.copy(content = code, isDirty = false) else t }
+                } else {
+                    state.openTabs + EditorTab(clean, code, isDirty = false)
+                }
+                state.copy(openTabs = tabs, activeFilePath = clean, activeTab = WorkspaceTab.EDITOR)
+            }
+            triggerLiveCompile(immediate = true)
+            _events.tryEmit(IdeEvent.Toast("Created $clean from AI"))
+        }
+    }
+
+    fun insertAiSnippet(code: String) {
+        val tab = _workspace.value.activeEditorTab
+        if (tab == null) {
+            applyAiCodeToFile(null, code)
+            return
+        }
+        val combined = if (tab.content.isBlank()) code else "${tab.content.trimEnd()}\n\n$code\n"
+        _workspace.update { state ->
+            state.copy(
+                openTabs = state.openTabs.map { t ->
+                    if (t.relativePath == tab.relativePath) t.copy(content = combined, isDirty = true) else t
+                },
+                activeTab = WorkspaceTab.EDITOR
+            )
+        }
+        triggerLiveCompile(immediate = true)
+        _events.tryEmit(IdeEvent.Toast("Inserted snippet into ${tab.fileName}"))
+    }
+
+    // ── Legacy JSON → Native .kod Migration ─────────────────────────────
+    fun previewLegacyMigration() {
+        val ws = _workspace.value
+        val project = ws.activeProject ?: return
+        viewModelScope.launch {
+            val allFiles = fileManager.readAllSourceFiles(project.id).toMutableMap().apply {
+                ws.openTabs.forEach { tab -> put(tab.relativePath, tab.content) }
+            }
+            val result = KodraJsonToDslMigrator.migrate(allFiles)
+            if (result.files.isEmpty()) {
+                _events.tryEmit(IdeEvent.Toast(result.warnings.firstOrNull() ?: "Nothing to migrate from kodra.json."))
+            } else {
+                _workspace.update { it.copy(migrationPreview = result) }
+            }
+        }
+    }
+
+    fun dismissMigrationPreview() {
+        _workspace.update { it.copy(migrationPreview = null) }
+    }
+
+    fun applyLegacyMigration() {
+        val ws = _workspace.value
+        val project = ws.activeProject ?: return
+        val result = ws.migrationPreview ?: return
+        viewModelScope.launch {
+            var written = 0
+            result.files.forEach { (rel, content) ->
+                fileManager.writeFile(project.id, rel, content)
+                written++
+            }
+            val entryPath = if (result.files.containsKey("src/main.kod")) "src/main.kod" else result.files.keys.firstOrNull()
+            val entryContent = entryPath?.let { result.files[it] }
+            repo.touchProject(project.id)
+            refreshFileTree()
+            _workspace.update { state ->
+                val tabs = if (entryPath != null && entryContent != null) {
+                    val exists = state.openTabs.any { it.relativePath == entryPath }
+                    if (exists) state.openTabs.map { if (it.relativePath == entryPath) it.copy(content = entryContent, isDirty = false) else it }
+                    else state.openTabs + EditorTab(entryPath, entryContent, isDirty = false)
+                } else state.openTabs
+                state.copy(
+                    migrationPreview = null,
+                    openTabs = tabs,
+                    activeFilePath = entryPath ?: state.activeFilePath,
+                    activeTab = WorkspaceTab.EDITOR
+                )
+            }
+            triggerLiveCompile(immediate = true)
+            _events.tryEmit(IdeEvent.Toast("Migrated $written file(s) to native .kod + kodra.toml (originals kept)."))
         }
     }
 

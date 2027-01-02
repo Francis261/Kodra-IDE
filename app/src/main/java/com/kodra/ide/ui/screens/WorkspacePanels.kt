@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.TabletAndroid
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -78,18 +79,28 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.ui.platform.LocalContext
 import com.kodra.ide.compiler.diagnostics.Diagnostic
 import com.kodra.ide.compiler.diagnostics.DiagnosticSeverity
+import com.kodra.ide.core.PlatformCapabilityMapper
 import com.kodra.ide.data.db.BuildHistoryEntity
+import com.kodra.ide.devtools.KodraBuildReport
+import com.kodra.ide.devtools.KodraSourceMapBuilder
+import com.kodra.ide.devtools.KodraTestSuiteResult
+import com.kodra.ide.editor.AutoFixAction
+import com.kodra.ide.editor.KodraAutoFixEngine
+import com.kodra.ide.language.KodraSpec
 import com.kodra.ide.preview.KodraLivePreviewCanvas
 import com.kodra.ide.preview.PreviewLogEntry
 import com.kodra.ide.preview.currentPreviewTimeText
+import com.kodra.ide.stdlib.KodraStdLibCatalog
 import com.kodra.ide.terminal.TerminalLine
 import com.kodra.ide.terminal.TerminalLineKind
 import com.kodra.ide.ui.theme.AmberWarning
@@ -145,13 +156,144 @@ private fun quickFixFor(diag: Diagnostic): QuickFixSuggestion? = when (diag.code
 @Composable
 fun InspectorPanel(
     snapshot: CompilationSnapshot?,
+    projectFiles: Map<String, String> = emptyMap(),
+    testResult: KodraTestSuiteResult? = null,
+    hasLegacyJson: Boolean = false,
+    migrationPreview: com.kodra.ide.compiler.migration.DslMigrationResult? = null,
     onJumpToDiagnostic: (file: String, line: Int) -> Unit,
+    onApplyAutoFix: (AutoFixAction) -> Unit = {},
+    onApplyAllAutoFixes: () -> Unit = {},
+    onAskAiToFix: (Diagnostic?) -> Unit = {},
+    onRunTests: () -> Unit = {},
+    onPreviewMigration: () -> Unit = {},
+    onApplyMigration: () -> Unit = {},
+    onDismissMigration: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
-    val tabLabels = listOf("Problems", "AST", "Raw IR", "Opt IR", "Kotlin")
+    val tabLabels = listOf("Problems", "AST", "Raw IR", "Opt IR", "Kotlin", "Caps", "Tests", "Report")
 
     Column(modifier = modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        if (hasLegacyJson) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Legacy kodra.json detected",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                        Text(
+                            text = "Convert non-destructively to native .kod + kodra.toml",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
+                        )
+                    }
+                    Button(
+                        onClick = onPreviewMigration,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("inspector_migrate_dsl_button")
+                    ) {
+                        Text("Migrate to .kod", maxLines = 1)
+                    }
+                }
+            }
+        }
+        if (migrationPreview != null) {
+            var previewFile by remember(migrationPreview) {
+                mutableStateOf(
+                    if (migrationPreview.files.containsKey("src/main.kod")) "src/main.kod"
+                    else migrationPreview.files.keys.firstOrNull().orEmpty()
+                )
+            }
+            AlertDialog(
+                onDismissRequest = onDismissMigration,
+                title = { Text("Migrate to Native .kod") },
+                text = {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "${migrationPreview.files.size} files • ${migrationPreview.convertedScreens} screens • ${migrationPreview.convertedFunctions} functions • ${migrationPreview.convertedStateVars} state vars",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (migrationPreview.warnings.isNotEmpty()) {
+                            Text(
+                                text = "Warnings (${migrationPreview.warnings.size}): ${migrationPreview.warnings.first()}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = AmberWarning
+                            )
+                        }
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(migrationPreview.files.keys.sorted()) { path ->
+                                FilterChip(
+                                    selected = previewFile == path,
+                                    onClick = { previewFile = path },
+                                    label = { Text(path, style = MaterialTheme.typography.labelSmall) },
+                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                )
+                            }
+                        }
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(200.dp),
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant
+                        ) {
+                            Text(
+                                text = migrationPreview.files[previewFile].orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = JetBrainsMonoFontFamily,
+                                modifier = Modifier
+                                    .verticalScroll(rememberScrollState())
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(10.dp)
+                            )
+                        }
+                        Text(
+                            text = "Non-destructive: original kodra.json files stay untouched.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = onApplyMigration,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("migration_apply_button")
+                    ) {
+                        Text("Apply")
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = onDismissMigration,
+                        modifier = Modifier.minimumInteractiveComponentSize()
+                    ) {
+                        Text("Cancel")
+                    }
+                }
+            )
+        }
         // Stage timing strip
         if (snapshot != null) {
             LazyRow(
@@ -232,13 +374,40 @@ fun InspectorPanel(
                         contentPadding = PaddingValues(12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        item {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = onApplyAllAutoFixes,
+                                    modifier = Modifier.weight(1f).testTag("inspector_fix_all_button")
+                                ) {
+                                    Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Fix All Safe", style = MaterialTheme.typography.labelMedium)
+                                }
+                                OutlinedButton(
+                                    onClick = { onAskAiToFix(snapshot.diagnostics.firstOrNull()) },
+                                    modifier = Modifier.weight(1f).testTag("inspector_ai_fix_all_button")
+                                ) {
+                                    Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("AI Fix", style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                        }
                         items(snapshot.diagnostics) { diag ->
                             val (icon, color) = when (diag.severity) {
                                 DiagnosticSeverity.ERROR -> Icons.Default.Error to RoseError
                                 DiagnosticSeverity.WARNING -> Icons.Default.Warning to AmberWarning
                                 DiagnosticSeverity.INFO -> Icons.Default.Info to MaterialTheme.colorScheme.primary
                             }
-                            val fix = remember(diag.code, diag.message) { quickFixFor(diag) }
+                            val fileText = projectFiles[diag.span.file].orEmpty()
+                            val realFix = remember(diag, fileText) {
+                                KodraAutoFixEngine.fixesForDiagnostic(diag, fileText).firstOrNull()
+                            }
+                            val copyFix = remember(diag.code, diag.message) { quickFixFor(diag) }
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
                                 color = MaterialTheme.colorScheme.surface,
@@ -264,45 +433,43 @@ fun InspectorPanel(
                                             }
                                         }
                                     }
-                                    if (fix != null) {
-                                        Surface(
-                                            shape = RoundedCornerShape(8.dp),
-                                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
-                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
-                                            modifier = Modifier.fillMaxWidth()
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(start = 10.dp, end = 4.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.SpaceBetween
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (realFix != null) {
+                                            Button(
+                                                onClick = { onApplyAutoFix(realFix) },
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                modifier = Modifier.testTag("apply_fix_${diag.code.lowercase()}")
                                             ) {
-                                                Row(
-                                                    modifier = Modifier.weight(1f),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                                ) {
-                                                    Icon(Icons.Default.AutoFixHigh, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(15.dp))
-                                                    Text(
-                                                        text = fix.label,
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.primary,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                }
-                                                TextButton(
-                                                    onClick = {
-                                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                                        cm?.setPrimaryClip(ClipData.newPlainText(fix.label, fix.snippet))
-                                                        Toast.makeText(context, "Copied fix: ${fix.label}", Toast.LENGTH_SHORT).show()
-                                                    },
-                                                    modifier = Modifier.testTag("quick_fix_${diag.code.lowercase()}")
-                                                ) {
-                                                    Icon(Icons.Default.ContentCopy, contentDescription = "Copy quick fix", modifier = Modifier.size(14.dp))
-                                                    Spacer(modifier = Modifier.width(4.dp))
-                                                    Text("Copy Fix", style = MaterialTheme.typography.labelSmall)
-                                                }
+                                                Icon(Icons.Default.AutoFixHigh, contentDescription = "Apply auto-fix", modifier = Modifier.size(14.dp))
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text(realFix.label, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                            }
+                                        }
+                                        OutlinedButton(
+                                            onClick = { onAskAiToFix(diag) },
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                            modifier = Modifier.testTag("ai_fix_${diag.code.lowercase()}")
+                                        ) {
+                                            Icon(Icons.Default.AutoAwesome, contentDescription = "Ask AI to fix", modifier = Modifier.size(14.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Ask AI", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                        if (copyFix != null) {
+                                            TextButton(
+                                                onClick = {
+                                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                                    cm?.setPrimaryClip(ClipData.newPlainText(copyFix.label, copyFix.snippet))
+                                                    Toast.makeText(context, "Copied fix: ${copyFix.label}", Toast.LENGTH_SHORT).show()
+                                                },
+                                                modifier = Modifier.testTag("quick_fix_${diag.code.lowercase()}")
+                                            ) {
+                                                Icon(Icons.Default.ContentCopy, contentDescription = "Copy quick fix", modifier = Modifier.size(14.dp))
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text("Copy", style = MaterialTheme.typography.labelSmall)
                                             }
                                         }
                                     }
@@ -330,6 +497,58 @@ fun InspectorPanel(
                 }
             }
             4 -> CodeReadOnlyViewer(snapshot.combinedKotlin)
+            5 -> {
+                val ir = snapshot.optimizedIr ?: snapshot.rawIr
+                val capsText = remember(ir) {
+                    if (ir == null) "Compile without errors to inspect capabilities & permissions."
+                    else buildString {
+                        val caps = ir.requiredCapabilities
+                        val perms = ir.requiredPermissions
+                        val prohibited = PlatformCapabilityMapper.findProhibitedCreatorProgramPermissions(perms)
+                        val iosMeta = PlatformCapabilityMapper.iosMetadataFor(caps)
+                        appendLine("Capabilities (${caps.size}): ${caps.joinToString { it.id }.ifEmpty { "(none)" }}")
+                        appendLine("Android Permissions (${perms.size}): ${perms.joinToString().ifEmpty { "(zero-permission app)" }}")
+                        appendLine("Creator Program Audit: ${if (prohibited.isEmpty()) "CLEAN" else "BLOCKED (${prohibited.joinToString()})"}")
+                        appendLine("iOS Frameworks: ${iosMeta.frameworks.joinToString().ifEmpty { "(none)" }}")
+                        appendLine()
+                        appendLine("Standard Library Catalog (${KodraStdLibCatalog.modules.size} modules):")
+                        KodraStdLibCatalog.modules.forEach { m ->
+                            val req = m.requiredCapabilities.joinToString { it.id }.ifEmpty { "pure" }
+                            appendLine("  • ${m.id} [$req] — ${m.description}")
+                        }
+                    }
+                }
+                CodeReadOnlyViewer(capsText)
+            }
+            6 -> {
+                Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(
+                        onClick = onRunTests,
+                        modifier = Modifier.fillMaxWidth().testTag("inspector_run_tests_button")
+                    ) {
+                        Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Run Kodra Unit Tests (tests/*.kod)")
+                    }
+                    val body = testResult?.formatText()
+                        ?: "No test run yet. Tap Run Kodra Unit Tests to execute all fn test_*() cases."
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.weight(1f).fillMaxWidth()
+                    ) {
+                        CodeReadOnlyViewer(body)
+                    }
+                }
+            }
+            7 -> {
+                val reportText = remember(snapshot, projectFiles) {
+                    val sm = KodraSourceMapBuilder.build(projectFiles, snapshot)
+                    KodraBuildReport.fromSnapshot(snapshot, sm).formatText()
+                }
+                CodeReadOnlyViewer(reportText)
+            }
         }
     }
 }
@@ -374,6 +593,10 @@ fun BuildPanel(
     onInstallApk: () -> Unit,
     onExportZip: () -> Unit,
     onShareBundle: () -> Unit,
+    onExportIos: () -> Unit = {},
+    onRunTests: () -> Unit = {},
+    iosExportSummary: String? = null,
+    snapshot: CompilationSnapshot? = null,
     modifier: Modifier = Modifier
 ) {
     var logFilter by remember { mutableStateOf("ALL") }
@@ -514,6 +737,46 @@ fun BuildPanel(
                         Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Export Compose Gradle ZIP")
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = onExportIos,
+                            enabled = !isBuilding,
+                            modifier = Modifier.weight(1f).testTag("export_ios_button")
+                        ) {
+                            Text("Export iOS", style = MaterialTheme.typography.labelMedium)
+                        }
+                        OutlinedButton(
+                            onClick = onRunTests,
+                            enabled = !isBuilding,
+                            modifier = Modifier.weight(1f).testTag("build_run_tests_button")
+                        ) {
+                            Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Run Tests", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+
+                    val irSnap = snapshot?.optimizedIr ?: snapshot?.rawIr
+                    if (irSnap != null || !iosExportSummary.isNullOrBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                irSnap?.let { ir ->
+                                    val perms = ir.requiredPermissions.joinToString().ifEmpty { "zero-permission" }
+                                    val caps = ir.requiredCapabilities.joinToString { it.id }.ifEmpty { "none" }
+                                    Text("Capabilities: $caps", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                    Text("Android Permissions: $perms", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                iosExportSummary?.let { note ->
+                                    Text(note, style = MaterialTheme.typography.labelSmall, color = EmeraldAccent)
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -704,7 +967,11 @@ fun TerminalPanel(
         }
 
         // Quick command chips
-        val quickCmds = listOf("help", "tree", "kodra check", "kodra symbols", "kodra optimize", "kodra build")
+        val quickCmds = listOf(
+            "help", "kodra check", "kodra test", "kodra report", "kodra stdlib",
+            "kodra caps", "kodra modules", "kodra sourcemap", "kodra export ios",
+            "kodra doctor ios", "kodra pkg list", "kodra build"
+        )
         LazyRow(
             modifier = Modifier
                 .fillMaxWidth()
@@ -817,7 +1084,7 @@ fun PreviewPanel(
             Column(modifier = Modifier.weight(1f)) {
                 Text("Native Preview Runtime", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "Executes compiled Kodra Typed IR v1.3 live",
+                    "Executes compiled Kodra Typed IR v${KodraSpec.SPEC_VERSION} live",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary
                 )

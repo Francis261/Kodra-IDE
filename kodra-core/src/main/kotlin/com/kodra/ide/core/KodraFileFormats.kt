@@ -37,6 +37,7 @@ object KodraFileFormats {
     const val PACKAGE_ARCHIVE_EXT = ".kpkg"
     const val LOCKFILE_EXT = ".klock"
 
+    const val TOML_MANIFEST_FILE = "kodra.toml"
     const val MANIFEST_FILE = "kodra.json"
     const val LOCKFILE_NAME = "kodra.lock"
     const val MODULE_MANIFEST_FILE = "module.kmod"
@@ -98,7 +99,7 @@ object KodraFileFormats {
         val lower = norm.lowercase()
         val fileName = lower.substringAfterLast('/')
         return when {
-            fileName == MANIFEST_FILE -> KodraFileKind.PROJECT_MANIFEST
+            fileName == TOML_MANIFEST_FILE || fileName == MANIFEST_FILE -> KodraFileKind.PROJECT_MANIFEST
             fileName == LOCKFILE_NAME || lower.endsWith(LOCKFILE_EXT) -> KodraFileKind.LOCKFILE
             fileName == LEGACY_BUILD_CONFIG -> KodraFileKind.LEGACY_BUILD_CONFIG
             lower.endsWith(MODULE_MANIFEST_EXT) -> KodraFileKind.MODULE_MANIFEST
@@ -122,6 +123,7 @@ object KodraFileFormats {
                 lower.endsWith(WORKSPACE_EXT) ||
                 lower.endsWith(MODULE_MANIFEST_EXT) ||
                 lower.endsWith(LOCKFILE_EXT) ||
+                lower.endsWith(".toml") ||
                 lower.endsWith(".json") ||
                 lower.endsWith(".kt") ||
                 lower.endsWith(".xml") ||
@@ -454,7 +456,13 @@ object KodraSourceDiscovery {
         files.keys.sorted().forEach { raw ->
             val norm = KodraFileFormats.normalizePath(raw)
             when (KodraFileFormats.classify(norm)) {
-                KodraFileKind.PROJECT_MANIFEST -> if (manifestPath == null) manifestPath = norm
+                KodraFileKind.PROJECT_MANIFEST -> {
+                    val isToml = norm.lowercase().endsWith(KodraFileFormats.TOML_MANIFEST_FILE)
+                    val curIsToml = manifestPath?.lowercase()?.endsWith(KodraFileFormats.TOML_MANIFEST_FILE) == true
+                    if (manifestPath == null || (isToml && !curIsToml)) {
+                        manifestPath = norm
+                    }
+                }
                 KodraFileKind.SOURCE -> sources.add(norm)
                 KodraFileKind.LEGACY_SOURCE -> {
                     legacySources.add(norm)
@@ -562,6 +570,41 @@ object KodraSourceDiscovery {
         val projResolved = matchSourceCandidate(KodraFileFormats.normalizePath(spec), normFiles)
         if (projResolved != null) {
             return ResolvedImport(spec, normFrom, projResolved, ImportKind.PROJECT)
+        }
+
+        // Dotted native import (e.g. "app.models.User" or "app.screens.*" or "models.Transaction")
+        if ('.' in spec && !spec.contains('/')) {
+            val cleanSpec = spec.removeSuffix(".*")
+            val segments = cleanSpec.split('.').filter { it.isNotBlank() }
+            val candidates = buildList {
+                if (segments.isNotEmpty()) {
+                    add("src/${segments.joinToString("/")}")
+                    add(segments.joinToString("/"))
+                }
+                if (segments.size >= 2) {
+                    val droppedFirst = segments.drop(1)
+                    add("src/${droppedFirst.joinToString("/")}")
+                    add(droppedFirst.joinToString("/"))
+                    // Also allow importing a symbol from a parent module file (e.g. app.models.User -> src/models.kod)
+                    add("src/${droppedFirst.dropLast(1).joinToString("/")}")
+                    add(droppedFirst.dropLast(1).joinToString("/"))
+                }
+                if (segments.size >= 3) {
+                    val parent = segments.dropLast(1).joinToString("/")
+                    add("src/$parent")
+                    add(parent)
+                }
+            }.filter { it.isNotBlank() && it != "src/" }
+            for (cand in candidates) {
+                val match = matchSourceCandidate(KodraFileFormats.normalizePath(cand), normFiles)
+                    ?: normFiles.firstOrNull {
+                        val lower = it.lowercase()
+                        lower == "$cand.kod".lowercase() || lower.startsWith("$cand/".lowercase()) && lower.endsWith(".kod")
+                    }
+                if (match != null) {
+                    return ResolvedImport(spec, normFrom, match, ImportKind.PROJECT)
+                }
+            }
         }
 
         return ResolvedImport(spec, normFrom, null, ImportKind.UNRESOLVED)

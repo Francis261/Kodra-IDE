@@ -71,6 +71,12 @@ data class KodraLangFile(
             is KodraDecl.StateDecl -> {
                 appendLine("$pad${prefix(decl.visibility, decl.isExported)}state ${decl.name}${decl.type?.let { ": ${it.displayName()}" } ?: ""}")
             }
+            is KodraDecl.ComputedDecl -> {
+                appendLine("$pad${prefix(decl.visibility, decl.isExported)}computed ${decl.name}${decl.type?.let { ": ${it.displayName()}" } ?: ""}")
+            }
+            is KodraDecl.AppDecl -> {
+                appendLine("${pad}app ${decl.name} (start=${decl.startScreen ?: "auto"}, nav=${decl.navRoutes.size})")
+            }
             is KodraDecl.PlatformBlockDecl -> {
                 appendLine("${pad}platform ${decl.platformName} {")
                 decl.declarations.forEach { appendDecl(it, indent + 1) }
@@ -269,6 +275,29 @@ sealed class KodraDecl(
         override val span: SourceSpan
     ) : KodraDecl(visibility, isExported, span)
 
+    data class ComputedDecl(
+        override val visibility: KodraVisibility,
+        override val isExported: Boolean,
+        val name: String,
+        val type: KodraTypeRef?,
+        val expression: KodraLangExpr,
+        override val span: SourceSpan
+    ) : KodraDecl(visibility, isExported, span)
+
+    data class AppNavRoute(
+        val screenName: String,
+        val label: String? = null,
+        val icon: String? = null,
+        val span: SourceSpan
+    )
+
+    data class AppDecl(
+        val name: String,
+        val startScreen: String?,
+        val navRoutes: List<AppNavRoute>,
+        val spanOverride: SourceSpan
+    ) : KodraDecl(KodraVisibility.PUBLIC, true, spanOverride)
+
     data class PlatformBlockDecl(
         val platformName: String,
         val declarations: List<KodraDecl>,
@@ -279,6 +308,8 @@ sealed class KodraDecl(
 sealed class KodraStmt(open val span: SourceSpan) {
     data class Block(val statements: List<KodraStmt>, override val span: SourceSpan) : KodraStmt(span)
     data class VarStmt(val decl: KodraDecl.VarDecl, override val span: SourceSpan) : KodraStmt(span)
+    data class ComputedStmt(val decl: KodraDecl.ComputedDecl, override val span: SourceSpan) : KodraStmt(span)
+    data class FnStmt(val decl: KodraDecl.FnDecl, override val span: SourceSpan) : KodraStmt(span)
     data class ExprStmt(val expr: KodraLangExpr, override val span: SourceSpan) : KodraStmt(span)
     data class ReturnStmt(val value: KodraLangExpr?, override val span: SourceSpan) : KodraStmt(span)
     data class ThrowStmt(val value: KodraLangExpr, override val span: SourceSpan) : KodraStmt(span)
@@ -370,6 +401,11 @@ sealed class KodraLangExpr(open val span: SourceSpan) {
     data class MatchExpr(
         val subject: KodraLangExpr,
         val arms: List<KodraMatchArm>,
+        override val span: SourceSpan
+    ) : KodraLangExpr(span)
+    data class NamedArg(
+        val name: String,
+        val value: KodraLangExpr,
         override val span: SourceSpan
     ) : KodraLangExpr(span)
     data class ErrorExpr(override val span: SourceSpan) : KodraLangExpr(span)

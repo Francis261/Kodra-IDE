@@ -70,9 +70,10 @@ class TerminalEngine(
                       kodra info            Show project summary
                       kodra files           Discover .kod/.kmod/.kpkg/.klock files
                       kodra modules         Show target platforms & module build graph
+                      kodra stdlib          List all 16 modular std.* libraries
                       kodra capabilities    Show derived capabilities, permissions & stdlib
                       kodra extensions      Validate native extension bindings (.kbind)
-                      kodra pkg [cmd]       Manage packages (list|lock|audit|cache)
+                      kodra pkg [cmd]       Manage packages (list|lock|audit|cache|add)
                       kodra doctor ios      Check macOS/Xcode availability for iOS builds
                       kodra export ios      Generate Swift/SwiftUI Xcode project files
                       kodra check [file]    Parse + Semantic + Type check
@@ -80,6 +81,7 @@ class TerminalEngine(
                       kodra report          Build, profiling & capability report
                       kodra sourcemap       Generate Kodra <-> Kotlin source map
                       kodra migrate [--apply] Preview/copy deprecated .kodra -> .kod
+                      kodra migrate-dsl [--apply] Convert legacy JSON -> native .kod + kodra.toml
                       kodra ast             Dump formal AST tree
                       kodra ir              Dump typed IR (raw)
                       kodra optimize        Show optimized IR & metrics
@@ -137,7 +139,7 @@ class TerminalEngine(
             "rm" -> {
                 val path = args.firstOrNull()
                 if (path == null) stderr("usage: rm <relative-path>")
-                else if (path == "kodra.json") stderr("Refusing to remove root manifest kodra.json from terminal.")
+                else if (path == "kodra.json" || path == "kodra.toml") stderr("Refusing to remove root manifest '$path' from terminal.")
                 else {
                     val removed = runCatching { fileManager.deleteEntry(projectId, path) }.getOrDefault(false)
                     if (removed) ok("Deleted: $path") else stderr("Not found: $path")
@@ -248,6 +250,29 @@ class TerminalEngine(
                             info("Migrated $copied file(s). Legacy originals were preserved so nothing is lost.")
                         }
                     }
+                    "migrate-dsl" -> {
+                        val apply = subArgs.any { it == "--apply" }
+                        val allFiles = fileManager.readAllSourceFiles(projectId)
+                        val result = com.kodra.ide.compiler.migration.KodraJsonToDslMigrator.migrate(allFiles)
+                        if (!result.succeeded) {
+                            stderr("JSON-to-.kod migration failed:")
+                            result.diagnostics.all.forEach { stderr("  ${it.formatLine()}") }
+                        } else if (!apply) {
+                            info(result.summary().trimEnd())
+                            info("Run 'kodra migrate-dsl --apply' to write generated .kod + kodra.toml files (originals kept).")
+                        } else {
+                            var written = 0
+                            result.files.forEach { (path, content) ->
+                                if (fileManager.createFile(projectId, path, content)) {
+                                    ok("Created $path")
+                                    written++
+                                } else {
+                                    info("Skipped existing file: $path")
+                                }
+                            }
+                            ok("Wrote $written native DSL file(s). Legacy JSON files were preserved.")
+                        }
+                    }
                     "check", "validate", "parse" -> {
                         val explicit = subArgs.firstOrNull()
                         val snap = if (explicit != null) {
@@ -343,6 +368,15 @@ class TerminalEngine(
                             }
                         }
                     }
+                    "stdlib", "lib" -> {
+                        val mods = com.kodra.ide.stdlib.KodraStdLibCatalog.modules
+                        info("Kodra Standard Library (${mods.size} modules):")
+                        mods.forEach { m ->
+                            val caps = m.requiredCapabilities.joinToString { it.id }.ifEmpty { "pure" }
+                            stdout("  ${m.id.padEnd(16)} [$caps] ${m.description}")
+                            stdout("      exports: ${m.exports.joinToString()}")
+                        }
+                    }
                     "extensions", "bindings" -> {
                         val files = fileManager.readAllSourceFiles(projectId)
                         val snap = snapshotProvider()
@@ -417,7 +451,7 @@ class TerminalEngine(
                                             fileManager.writeFile(projectId, "kodra.lock", com.kodra.ide.packages.KodraLockfileCodec.toJson(lock))
                                             ok("Resolved ${res.resolved.size} package(s) and wrote kodra.lock.")
                                         } else {
-                                            stderr("Package resolution failed. Note: remote registry packages.kodra.dev is scheduled for Phase 7; use local packages under packages/.")
+                                            stderr("Package resolution failed. Configure local packages under packages/ or a :kodra-registry server via KODRA_REGISTRY_URL (hosted packages.kodra.dev pending deployment).")
                                         }
                                     }
                                 }

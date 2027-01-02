@@ -30,9 +30,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.UnfoldLess
 import androidx.compose.material.icons.filled.UnfoldMore
 import androidx.compose.material3.AlertDialog
@@ -98,6 +101,9 @@ fun KodraCodeEditorPane(
     onJumpConsumed: () -> Unit,
     onContentChange: (String) -> Unit,
     onFormatRequest: () -> Unit,
+    onApplyAllAutoFixes: () -> Unit = {},
+    onAskAiToFix: (Diagnostic?) -> Unit = {},
+    onOpenAiPanel: () -> Unit = {},
     searchVisible: Boolean,
     onCloseSearch: () -> Unit,
     modifier: Modifier = Modifier
@@ -121,6 +127,8 @@ fun KodraCodeEditorPane(
     var activeSearchIdx by remember { mutableIntStateOf(0) }
     var showGoToLineDialog by remember { mutableStateOf(false) }
     var showSymbolsDialog by remember { mutableStateOf(false) }
+    var showSuggestionsManual by remember(fileName) { mutableStateOf(false) }
+    var showFixBarExpanded by remember(fileName) { mutableStateOf(false) }
 
     val verticalScroll = rememberScrollState()
     val horizontalScroll = rememberScrollState()
@@ -174,12 +182,31 @@ fun KodraCodeEditorPane(
     }
 
     val wordPrefix = remember(tfv.text, tfv.selection) {
-        SmartEditProcessor.wordBeforeCursor(tfv.text, tfv.selection.start)
+        KodraCompletionEngine.completionPrefixAtCursor(tfv.text, tfv.selection.start)
     }
-    val completions = remember(wordPrefix, screenIds, stateNames, functionNames, fileName) {
-        if (fileName.endsWith(".kodra") || fileName.endsWith(".json")) {
-            KodraSpec.buildCompletions(wordPrefix, screenIds, stateNames, functionNames)
-        } else emptyList()
+    val completions = remember(
+        tfv.text, tfv.selection.start, wordPrefix, screenIds, stateNames, functionNames, fileName,
+        settings.autoComplete, showSuggestionsManual
+    ) {
+        if (!settings.autoComplete && !showSuggestionsManual) emptyList()
+        else KodraCompletionEngine.suggest(
+            fileName = fileName,
+            text = tfv.text,
+            cursor = tfv.selection.start,
+            prefix = wordPrefix,
+            screenIds = screenIds,
+            stateNames = stateNames,
+            functionNames = functionNames,
+            forceAll = showSuggestionsManual
+        )
+    }
+    val availableFixes = remember(fileName, tfv.text, diagnostics) {
+        buildList {
+            addAll(KodraAutoFixEngine.fileHygieneFixes(fileName, tfv.text))
+            diagnostics.forEach { d ->
+                addAll(KodraAutoFixEngine.fixesForDiagnostic(d, tfv.text))
+            }
+        }.distinctBy { it.label }
     }
 
     fun applyTextUpdate(newValue: TextFieldValue, pushUndo: Boolean = true) {
@@ -532,8 +559,103 @@ fun KodraCodeEditorPane(
             }
         }
 
+        // Expandable inline Auto-Fix bar
+        AnimatedVisibility(visible = !foldedMode && settings.autoFixHints && showFixBarExpanded && (availableFixes.isNotEmpty() || diagnostics.isNotEmpty())) {
+            Column {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                LazyRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.2f))
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (availableFixes.size > 1) {
+                        item {
+                            Surface(
+                                color = MaterialTheme.colorScheme.primary,
+                                shape = RoundedCornerShape(6.dp),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clickable {
+                                        onApplyAllAutoFixes()
+                                        showFixBarExpanded = false
+                                    }
+                                    .testTag("editor_fix_all_button")
+                            ) {
+                                Text(
+                                    text = "Fix All (${availableFixes.size})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                    items(availableFixes) { fix ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            shape = RoundedCornerShape(6.dp),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clickable {
+                                    val updated = fix.apply(tfv.text)
+                                    if (updated != null && updated != tfv.text) {
+                                        applyTextUpdate(
+                                            TextFieldValue(
+                                                updated,
+                                                TextRange(tfv.selection.start.coerceIn(0, updated.length))
+                                            )
+                                        )
+                                    }
+                                }
+                                .testTag("editor_autofix_item")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(Icons.Default.AutoFixHigh, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(13.dp))
+                                Text(
+                                    text = fix.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                    item {
+                        Surface(
+                            color = MaterialTheme.colorScheme.tertiaryContainer,
+                            shape = RoundedCornerShape(6.dp),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clickable {
+                                    onAskAiToFix(diagnostics.firstOrNull())
+                                    showFixBarExpanded = false
+                                }
+                                .testTag("editor_ai_fix_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(13.dp))
+                                Text("AI Fix", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onTertiaryContainer, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Autocomplete suggestions strip
-        if (!foldedMode && completions.isNotEmpty() && wordPrefix.isNotEmpty()) {
+        if (!foldedMode && completions.isNotEmpty() && (wordPrefix.isNotEmpty() || showSuggestionsManual)) {
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             LazyRow(
                 modifier = Modifier
@@ -550,29 +672,46 @@ fun KodraCodeEditorPane(
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
                             .clickable {
-                                val start = (tfv.selection.start - wordPrefix.length).coerceIn(0, tfv.text.length)
+                                val replaceLen = if (wordPrefix.isNotEmpty() && tfv.selection.start >= wordPrefix.length) {
+                                    wordPrefix.length
+                                } else 0
+                                val start = (tfv.selection.start - replaceLen).coerceIn(0, tfv.text.length)
                                 val end = tfv.selection.start.coerceIn(start, tfv.text.length)
                                 val updated = tfv.text.replaceRange(start, end, item.insertText)
-                                applyTextUpdate(TextFieldValue(updated, TextRange(start + item.insertText.length)))
+                                val caret = (start + item.insertText.length - item.cursorBack).coerceIn(0, updated.length)
+                                applyTextUpdate(TextFieldValue(updated, TextRange(caret)))
+                                showSuggestionsManual = false
                             }
+                            .testTag("editor_completion_item")
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                text = item.kind.tag,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = item.label,
-                                fontFamily = JetBrainsMonoFontFamily,
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
+                        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = item.kind.tag,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = item.label,
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            if (item.detail.isNotBlank()) {
+                                Text(
+                                    text = item.detail,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontSize = 9.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }
@@ -641,6 +780,63 @@ fun KodraCodeEditorPane(
                         fontWeight = FontWeight.Medium,
                         color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+            }
+            item {
+                IconButton(
+                    onClick = { showSuggestionsManual = !showSuggestionsManual },
+                    modifier = Modifier.testTag("editor_suggest_toggle")
+                ) {
+                    Icon(
+                        Icons.Default.Lightbulb,
+                        contentDescription = "Toggle code suggestions",
+                        tint = if (showSuggestionsManual) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+            if (settings.autoFixHints && (availableFixes.isNotEmpty() || diagnostics.isNotEmpty())) {
+                item {
+                    Surface(
+                        color = if (showFixBarExpanded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                        shape = RoundedCornerShape(6.dp),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clickable { showFixBarExpanded = !showFixBarExpanded }
+                            .testTag("editor_fix_badge")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.AutoFixHigh,
+                                contentDescription = "Show auto-fixes",
+                                tint = if (showFixBarExpanded) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = "Fix (${availableFixes.size})",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = if (showFixBarExpanded) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
+            }
+            item {
+                IconButton(
+                    onClick = onOpenAiPanel,
+                    modifier = Modifier.testTag("editor_open_ai_button")
+                ) {
+                    Icon(
+                        Icons.Default.AutoAwesome,
+                        contentDescription = "Open AI Vibecode",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }

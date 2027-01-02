@@ -179,13 +179,19 @@ fun SettingsScreen(
                         SettingsSwitchRow("Syntax Highlighting", "Colorize Kodra, JSON, Kotlin & XML tokens", settings.syntaxHighlighting) {
                             onUpdateSettings { s -> s.copy(syntaxHighlighting = it) }
                         }
+                        SettingsSwitchRow("Smart Auto-Complete", "Live suggestions for .kod, JSON, std.*, widgets & ops", settings.autoComplete) {
+                            onUpdateSettings { s -> s.copy(autoComplete = it) }
+                        }
+                        SettingsSwitchRow("Inline Auto-Fix Hints", "Show one-tap Fix & Fix All bar for diagnostics", settings.autoFixHints) {
+                            onUpdateSettings { s -> s.copy(autoFixHints = it) }
+                        }
                     }
                 }
 
                 item { SettingsSectionTitle("Compiler & Build Pipeline") }
                 item {
                     SettingsCard {
-                        SettingsSwitchRow("IR Optimizer Passes", "Constant folding & dead branch elimination", settings.optimizerEnabled) {
+                        SettingsSwitchRow("IR Optimizer Passes", "Constant folding, propagation, DCE, inlining & CSE", settings.optimizerEnabled) {
                             onUpdateSettings { s -> s.copy(optimizerEnabled = it) }
                         }
                         Spacer(modifier = Modifier.height(6.dp))

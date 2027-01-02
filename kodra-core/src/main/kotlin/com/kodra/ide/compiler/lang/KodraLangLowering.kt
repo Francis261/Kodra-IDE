@@ -21,6 +21,9 @@ data class LoweredLangResult(
     val state: List<KodraStateDecl>,
     val functions: List<KodraFunctionDecl>,
     val screens: List<KodraScreen>,
+    val navItems: List<com.kodra.ide.compiler.ast.KodraNavItem>,
+    val appName: String?,
+    val startScreen: String?,
     val unsupportedConstructs: List<String>
 )
 
@@ -57,7 +60,11 @@ object KodraLangLowering {
         "checkbox" to "checkbox",
         "radio" to "radio",
         "dropdown" to "dropdown",
-        "tabs" to "tabs"
+        "tabs" to "tabs",
+        "box" to "card",
+        "modal" to "bottomSheet",
+        "fab" to "button",
+        "canvas" to "canvas"
     )
 
     fun lower(
@@ -70,7 +77,25 @@ object KodraLangLowering {
         val state = mutableListOf<KodraStateDecl>()
         val functions = mutableListOf<KodraFunctionDecl>()
         val screens = mutableListOf<KodraScreen>()
+        val navItems = mutableListOf<com.kodra.ide.compiler.ast.KodraNavItem>()
+        var declaredAppName: String? = null
+        var declaredStartScreen: String? = null
         val unsupported = mutableListOf<String>()
+        val componentDecls = linkedMapOf<String, KodraDecl.ComponentDecl>()
+
+        fun collectComponents(decl: KodraDecl) {
+            when (decl) {
+                is KodraDecl.ComponentDecl -> componentDecls[decl.name.lowercase()] = decl
+                is KodraDecl.PlatformBlockDecl -> {
+                    val blockTarget = decl.platformName.lowercase()
+                    if (blockTarget == targetPlatform.lowercase() || blockTarget == "shared" || blockTarget == "common") {
+                        decl.declarations.forEach { collectComponents(it) }
+                    }
+                }
+                else -> Unit
+            }
+        }
+        langFiles.forEach { lf -> lf.declarations.forEach { collectComponents(it) } }
 
         fun visitDecl(decl: KodraDecl, file: String) {
             when (decl) {
@@ -146,9 +171,6 @@ object KodraLangLowering {
                     )
                 }
                 is KodraDecl.FnDecl -> {
-                    if (decl.isAsync) {
-                        unsupported.add("${file}: async fn '${decl.name}'")
-                    }
                     val actions = when {
                         decl.body != null -> decl.body.statements.mapNotNull { lowerStmt(it) }
                         decl.exprBody != null -> listOf(KodraAction.Return(lowerExpr(decl.exprBody), decl.exprBody.span))
@@ -166,15 +188,89 @@ object KodraLangLowering {
                                     genericArg = extractGenericArg(p.type)
                                 )
                             },
-                            returnType = resolveKodraType(decl.returnType),
+                            returnType = if (decl.returnType == null) KodraType.VOID else resolveKodraType(decl.returnType),
                             actions = actions,
-                            span = decl.span
+                            span = decl.span,
+                            isAsync = decl.isAsync
                         )
                     )
                 }
+                is KodraDecl.ComputedDecl -> {
+                    val expr = lowerExpr(decl.expression)
+                    state.add(
+                        KodraStateDecl(
+                            name = decl.name,
+                            type = resolveKodraType(decl.type, expr),
+                            initialValue = expr,
+                            span = decl.span,
+                            nullable = isNullable(decl.type),
+                            genericArg = extractGenericArg(decl.type),
+                            rawType = decl.type?.displayName(),
+                            isComputed = true
+                        )
+                    )
+                }
+                is KodraDecl.AppDecl -> {
+                    if (declaredAppName == null) declaredAppName = decl.name
+                    if (declaredStartScreen == null && decl.startScreen != null) {
+                        declaredStartScreen = decl.startScreen.lowercase()
+                    }
+                    decl.navRoutes.forEach { route ->
+                        navItems.add(
+                            com.kodra.ide.compiler.ast.KodraNavItem(
+                                label = route.label ?: route.screenName.replaceFirstChar { it.uppercase() },
+                                screenId = route.screenName.lowercase(),
+                                icon = route.icon ?: "home",
+                                span = route.span
+                            )
+                        )
+                    }
+                }
                 is KodraDecl.ScreenDecl -> {
-                    val components = decl.body.statements.mapNotNull { stmt ->
-                        if (stmt is KodraStmt.ExprStmt) lowerComponentExpr(stmt.expr) else null
+                    val components = mutableListOf<KodraComponent>()
+                    decl.body.statements.forEach { stmt ->
+                        when (stmt) {
+                            is KodraStmt.VarStmt -> {
+                                val v = stmt.decl
+                                if (state.none { it.name == v.name }) {
+                                    val initExpr = v.initializer?.let { lowerExpr(it) } ?: defaultExprFor(resolveKodraType(v.type), v.span)
+                                    state.add(
+                                        KodraStateDecl(
+                                            name = v.name,
+                                            type = resolveKodraType(v.type, initExpr),
+                                            initialValue = initExpr,
+                                            span = v.span,
+                                            nullable = isNullable(v.type),
+                                            genericArg = extractGenericArg(v.type),
+                                            rawType = v.type?.displayName()
+                                        )
+                                    )
+                                }
+                            }
+                            is KodraStmt.ComputedStmt -> {
+                                val c = stmt.decl
+                                if (state.none { it.name == c.name }) {
+                                    val expr = lowerExpr(c.expression)
+                                    state.add(
+                                        KodraStateDecl(
+                                            name = c.name,
+                                            type = resolveKodraType(c.type, expr),
+                                            initialValue = expr,
+                                            span = c.span,
+                                            nullable = isNullable(c.type),
+                                            genericArg = extractGenericArg(c.type),
+                                            rawType = c.type?.displayName(),
+                                            isComputed = true
+                                        )
+                                    )
+                                }
+                            }
+                            is KodraStmt.FnStmt -> {
+                                visitDecl(stmt.decl, file)
+                            }
+                            is KodraStmt.ExprStmt -> lowerComponentExpr(stmt.expr, componentDecls, emptySet(), 0)?.let { components.add(it) }
+                            else -> Unit
+                        }
                     }
                     screens.add(
                         KodraScreen(
@@ -195,9 +291,7 @@ object KodraLangLowering {
                     unsupported.add("${file}: interface '${decl.name}' runtime dispatch")
                 }
                 is KodraDecl.TypeAliasDecl -> Unit
-                is KodraDecl.ComponentDecl -> {
-                    unsupported.add("${file}: reusable component '${decl.name}' expansion")
-                }
+                is KodraDecl.ComponentDecl -> Unit
             }
         }
 
@@ -214,44 +308,221 @@ object KodraLangLowering {
             )
         }
 
-        return LoweredLangResult(models, enums, state, functions, screens, unsupported)
+        return LoweredLangResult(
+            models = models,
+            enums = enums,
+            state = state,
+            functions = functions,
+            screens = screens,
+            navItems = navItems,
+            appName = declaredAppName,
+            startScreen = declaredStartScreen,
+            unsupportedConstructs = unsupported
+        )
     }
 
-    private fun lowerComponentExpr(expr: KodraLangExpr): KodraComponent? {
+    private const val MAX_COMPONENT_DEPTH = 6
+
+    private fun lowerComponentExpr(
+        expr: KodraLangExpr,
+        componentDecls: Map<String, KodraDecl.ComponentDecl> = emptyMap(),
+        activeComponents: Set<String> = emptySet(),
+        depth: Int = 0
+    ): KodraComponent? {
         if (expr !is KodraLangExpr.Call) return null
         val rawName = when (val c = expr.callee) {
             is KodraLangExpr.Ident -> c.name
             else -> return null
         }
-        val mappedType = WIDGET_MAP[rawName.lowercase()] ?: return null
+        val mappedType = WIDGET_MAP[rawName.lowercase()]
+        if (mappedType == null) {
+            val compDecl = componentDecls[rawName.lowercase()] ?: return null
+            if (rawName.lowercase() in activeComponents || depth >= MAX_COMPONENT_DEPTH) return null
+            return expandComponentDecl(compDecl, expr, componentDecls, activeComponents + rawName.lowercase(), depth + 1)
+        }
 
         val trailingLambda = expr.args.lastOrNull() as? KodraLangExpr.Lambda
-        val valueArgs = if (trailingLambda != null) expr.args.dropLast(1) else expr.args
+        val rawArgs = if (trailingLambda != null) expr.args.dropLast(1) else expr.args
+
+        val named = linkedMapOf<String, KodraLangExpr>()
+        val positional = mutableListOf<KodraLangExpr>()
+        rawArgs.forEach { a ->
+            if (a is KodraLangExpr.NamedArg) named[a.name] = a.value
+            else positional.add(a)
+        }
 
         val children = mutableListOf<KodraComponent>()
         var action: KodraAction? = null
+        val onChangeActions = mutableListOf<KodraAction>()
         if (trailingLambda?.body != null) {
-            if (mappedType == "button" || mappedType == "chip") {
-                val acts = trailingLambda.body.statements.mapNotNull { lowerStmt(it) }
-                action = if (acts.size == 1) acts.first() else KodraAction.Sequence(acts, trailingLambda.span)
-            } else {
-                trailingLambda.body.statements.forEach { stmt ->
-                    if (stmt is KodraStmt.ExprStmt) {
-                        lowerComponentExpr(stmt.expr)?.let { children.add(it) }
+            when (mappedType) {
+                "button", "chip" -> {
+                    val acts = trailingLambda.body.statements.mapNotNull { lowerStmt(it) }
+                    action = if (acts.size == 1) acts.first() else KodraAction.Sequence(acts, trailingLambda.span)
+                }
+                "input", "toggle", "slider", "checkbox", "radio", "dropdown", "tabs" -> {
+                    onChangeActions.addAll(trailingLambda.body.statements.mapNotNull { lowerStmt(it) })
+                }
+                else -> {
+                    trailingLambda.body.statements.forEach { stmt ->
+                        if (stmt is KodraStmt.ExprStmt) {
+                            lowerComponentExpr(stmt.expr, componentDecls, activeComponents, depth)?.let { children.add(it) }
+                        }
                     }
                 }
             }
         }
 
-        val firstExpr = valueArgs.firstOrNull()?.let { lowerExpr(it) }
+        fun namedStr(vararg keys: String): String? =
+            keys.firstNotNullOfOrNull { k -> (named[k] as? KodraLangExpr.StringLit)?.value }
+
+        fun namedInt(vararg keys: String): Int? =
+            keys.firstNotNullOfOrNull { k ->
+                when (val v = named[k]) {
+                    is KodraLangExpr.IntLit -> v.value.toInt()
+                    is KodraLangExpr.FloatLit -> v.value.toInt()
+                    else -> null
+                }
+            }
+
+        fun namedDouble(vararg keys: String): Double? =
+            keys.firstNotNullOfOrNull { k ->
+                when (val v = named[k]) {
+                    is KodraLangExpr.FloatLit -> v.value
+                    is KodraLangExpr.IntLit -> v.value.toDouble()
+                    else -> null
+                }
+            }
+
+        fun namedExpr(vararg keys: String): KodraExpr? =
+            keys.firstNotNullOfOrNull { k -> named[k]?.let { lowerExpr(it) } }
+
+        val firstExpr = positional.firstOrNull()?.let { lowerExpr(it) }
+        val textExpr = namedExpr("text", "label", "title")
+            ?: if (mappedType in setOf("button", "input", "toggle", "chip", "snackbar", "bottomSheet", "checkbox", "radio", "dropdown", "tabs")) firstExpr else null
+        val valueExpr = namedExpr("value", "content")
+            ?: if (mappedType in setOf("text", "heading", "badge", "progress", "image", "slider")) firstExpr else null
+        val bindingName = (named["binding"] as? KodraLangExpr.Ident)?.name
+            ?: (named["binding"] as? KodraLangExpr.StringLit)?.value
+            ?: if (mappedType in setOf("input", "toggle", "slider", "checkbox", "radio", "dropdown", "tabs")) {
+                (named["value"] as? KodraLangExpr.Ident)?.name
+            } else null
+
+        val itemsList = (named["items"] as? KodraLangExpr.ArrayLit)?.elements?.map { lowerExpr(it) }.orEmpty()
+
         return KodraComponent(
             type = mappedType,
-            text = if (mappedType in setOf("button", "input", "toggle", "chip", "snackbar", "bottomSheet")) firstExpr else null,
-            value = if (mappedType in setOf("text", "heading", "badge", "progress", "image")) firstExpr else null,
+            id = namedStr("id"),
+            text = textExpr,
+            value = valueExpr,
+            placeholder = namedStr("placeholder", "hint"),
+            binding = bindingName,
+            variant = namedStr("variant", "style"),
+            color = namedStr("color"),
+            icon = namedStr("icon"),
+            sizeSp = namedInt("size", "sizeSp"),
+            spacingDp = namedInt("spacing", "spacingDp", "gap"),
+            paddingDp = namedInt("padding", "paddingDp"),
+            heightDp = namedInt("height", "heightDp"),
+            minValue = namedDouble("min", "minValue"),
+            maxValue = namedDouble("max", "maxValue"),
+            stepValue = namedDouble("step", "stepValue"),
+            columns = namedInt("columns", "cols"),
+            visibleIf = namedExpr("visibleIf", "visible"),
+            items = itemsList,
             action = action,
+            onChange = onChangeActions,
             children = children,
             span = expr.span
         )
+    }
+
+    private fun expandComponentDecl(
+        decl: KodraDecl.ComponentDecl,
+        call: KodraLangExpr.Call,
+        componentDecls: Map<String, KodraDecl.ComponentDecl>,
+        activeComponents: Set<String>,
+        depth: Int
+    ): KodraComponent? {
+        val named = linkedMapOf<String, KodraLangExpr>()
+        val positional = mutableListOf<KodraLangExpr>()
+        call.args.forEach { a ->
+            if (a is KodraLangExpr.NamedArg) named[a.name] = a.value
+            else positional.add(a)
+        }
+        val env = linkedMapOf<String, KodraLangExpr>()
+        decl.params.forEachIndexed { idx, p ->
+            val bound = named[p.name] ?: positional.getOrNull(idx) ?: p.defaultValue
+            if (bound != null) env[p.name] = bound
+        }
+        val expanded = decl.body.statements.mapNotNull { stmt ->
+            if (stmt is KodraStmt.ExprStmt) {
+                lowerComponentExpr(substExpr(stmt.expr, env), componentDecls, activeComponents, depth)
+            } else null
+        }
+        return when {
+            expanded.isEmpty() -> null
+            expanded.size == 1 -> expanded.first()
+            else -> KodraComponent(
+                type = "column",
+                spacingDp = 8,
+                children = expanded,
+                span = call.span
+            )
+        }
+    }
+
+    private fun substExpr(expr: KodraLangExpr, env: Map<String, KodraLangExpr>): KodraLangExpr {
+        if (env.isEmpty()) return expr
+        return when (expr) {
+            is KodraLangExpr.Ident -> env[expr.name] ?: expr
+            is KodraLangExpr.StringInterp -> expr.copy(parts = expr.parts.map { part ->
+                when (part) {
+                    is KodraStringPart.Text -> part
+                    is KodraStringPart.Expr -> KodraStringPart.Expr(substExpr(part.expr, env))
+                }
+            })
+            is KodraLangExpr.Binary -> expr.copy(left = substExpr(expr.left, env), right = substExpr(expr.right, env))
+            is KodraLangExpr.Unary -> expr.copy(operand = substExpr(expr.operand, env))
+            is KodraLangExpr.Await -> expr.copy(expr = substExpr(expr.expr, env))
+            is KodraLangExpr.Assign -> expr.copy(value = substExpr(expr.value, env))
+            is KodraLangExpr.Member -> expr.copy(target = substExpr(expr.target, env))
+            is KodraLangExpr.Index -> expr.copy(target = substExpr(expr.target, env), index = substExpr(expr.index, env))
+            is KodraLangExpr.NonNull -> expr.copy(target = substExpr(expr.target, env))
+            is KodraLangExpr.NamedArg -> expr.copy(value = substExpr(expr.value, env))
+            is KodraLangExpr.Call -> expr.copy(
+                args = expr.args.map { substExpr(it, env) }
+            )
+            is KodraLangExpr.ArrayLit -> expr.copy(elements = expr.elements.map { substExpr(it, env) })
+            is KodraLangExpr.ObjectLit -> expr.copy(entries = expr.entries.map { it.copy(value = substExpr(it.value, env)) })
+            is KodraLangExpr.Range -> expr.copy(start = substExpr(expr.start, env), end = substExpr(expr.end, env))
+            is KodraLangExpr.IfExpr -> expr.copy(
+                condition = substExpr(expr.condition, env),
+                thenBranch = substExpr(expr.thenBranch, env),
+                elseBranch = expr.elseBranch?.let { substExpr(it, env) }
+            )
+            is KodraLangExpr.Lambda -> expr.copy(
+                body = expr.body?.copy(statements = expr.body.statements.map { substStmt(it, env) }),
+                exprBody = expr.exprBody?.let { substExpr(it, env) }
+            )
+            else -> expr
+        }
+    }
+
+    private fun substStmt(stmt: KodraStmt, env: Map<String, KodraLangExpr>): KodraStmt = when (stmt) {
+        is KodraStmt.Block -> stmt.copy(statements = stmt.statements.map { substStmt(it, env) })
+        is KodraStmt.ExprStmt -> stmt.copy(expr = substExpr(stmt.expr, env))
+        is KodraStmt.ReturnStmt -> stmt.copy(value = stmt.value?.let { substExpr(it, env) })
+        is KodraStmt.ThrowStmt -> stmt.copy(value = substExpr(stmt.value, env))
+        is KodraStmt.IfStmt -> stmt.copy(
+            condition = substExpr(stmt.condition, env),
+            thenBranch = substStmt(stmt.thenBranch, env),
+            elseBranch = stmt.elseBranch?.let { substStmt(it, env) }
+        )
+        is KodraStmt.WhileStmt -> stmt.copy(condition = substExpr(stmt.condition, env), body = substStmt(stmt.body, env))
+        is KodraStmt.ForInStmt -> stmt.copy(iterable = substExpr(stmt.iterable, env), body = substStmt(stmt.body, env))
+        is KodraStmt.VarStmt -> stmt.copy(decl = stmt.decl.copy(initializer = stmt.decl.initializer?.let { substExpr(it, env) }))
+        else -> stmt
     }
 
     private fun lowerStmt(stmt: KodraStmt): KodraAction? = when (stmt) {
@@ -286,6 +557,8 @@ object KodraLangLowering {
         is KodraStmt.VarStmt -> stmt.decl.initializer?.let {
             KodraAction.SetState(stmt.decl.name, lowerExpr(it), stmt.span)
         }
+        is KodraStmt.ComputedStmt -> KodraAction.SetState(stmt.decl.name, lowerExpr(stmt.decl.expression), stmt.span)
+        is KodraStmt.FnStmt -> null
         is KodraStmt.ThrowStmt -> KodraAction.Log("error", lowerExpr(stmt.value), stmt.span)
     }
 
@@ -404,6 +677,7 @@ object KodraLangLowering {
                 )
             }
         }
+        is KodraLangExpr.NamedArg -> lowerExpr(expr.value)
         is KodraLangExpr.Lambda,
         is KodraLangExpr.Assign,
         is KodraLangExpr.ErrorExpr -> KodraExpr.NullLit(expr.span)

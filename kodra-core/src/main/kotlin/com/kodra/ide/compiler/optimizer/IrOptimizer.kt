@@ -29,15 +29,17 @@ data class OptimizationStats(
     val propagatedLoads: Int = 0,
     val deadFunctionsRemoved: Int = 0,
     val inlinedCalls: Int = 0,
-    val unreachableScreensRemoved: Int = 0
+    val unreachableScreensRemoved: Int = 0,
+    val cseEliminated: Int = 0
 ) {
     val totalOptimizations: Int
         get() = constantsFolded + deadBranchesRemoved + deadWidgetsRemoved + concatsMerged +
             redundantStoresRemoved + loopsEliminated + callsFolded + unreachableRemoved +
-            propagatedLoads + deadFunctionsRemoved + inlinedCalls + unreachableScreensRemoved
+            propagatedLoads + deadFunctionsRemoved + inlinedCalls + unreachableScreensRemoved +
+            cseEliminated
 
     fun summary(): String =
-        "folded=$constantsFolded constants / $callsFolded calls, inlined=$inlinedCalls calls, propagated=$propagatedLoads loads, merged=$concatsMerged strings, eliminated=$deadBranchesRemoved branches / $loopsEliminated loops / $unreachableRemoved dead / $deadWidgetsRemoved widgets / $deadFunctionsRemoved fns / $unreachableScreensRemoved screens / $redundantStoresRemoved stores"
+        "folded=$constantsFolded constants / $callsFolded calls, inlined=$inlinedCalls calls, propagated=$propagatedLoads loads, cse=$cseEliminated, merged=$concatsMerged strings, eliminated=$deadBranchesRemoved branches / $loopsEliminated loops / $unreachableRemoved dead / $deadWidgetsRemoved widgets / $deadFunctionsRemoved fns / $unreachableScreensRemoved screens / $redundantStoresRemoved stores"
 }
 
 data class OptimizedIrResult(
@@ -63,6 +65,7 @@ object IrOptimizer {
         var deadFunctionsRemoved = 0
         var inlinedCalls = 0
         var unreachableScreensRemoved = 0
+        var cseEliminated = 0
 
         fun optExpr(expr: IrExpr): IrExpr = when (expr) {
             is IrExpr.UnOp -> {
@@ -514,7 +517,7 @@ object IrOptimizer {
 
         val optStart0 = optInstructions(app.onAppStart)
         val optFunctionsAll0 = app.functions.map {
-            IrFunction(it.name, optInstructions(it.instructions), it.params, it.returnType)
+            IrFunction(it.name, optInstructions(it.instructions), it.params, it.returnType, it.isAsync)
         }
         val optScreens0 = app.screens.map { s ->
             IrScreen(
@@ -529,7 +532,7 @@ object IrOptimizer {
             )
         }
         val optSlots = app.stateSlots.map {
-            IrStateSlot(it.name, it.type, optExpr(it.initial), it.nullable, it.persist, it.genericArg)
+            IrStateSlot(it.name, it.type, optExpr(it.initial), it.nullable, it.persist, it.genericArg, it.isComputed)
         }
 
         // Helper to detect self-recursive or Return-containing instruction lists
@@ -551,9 +554,10 @@ object IrOptimizer {
             }
         }
 
-        // Function inlining pass: inline small, non-recursive, parameterless InvokeFn helpers (<= 3 instr, no Return)
+        // Function inlining pass: inline small, non-recursive, parameterless, synchronous InvokeFn helpers (<= 3 instr, no Return)
         val inlineable = optFunctionsAll0.filter { fn ->
-            fn.params.isEmpty() &&
+            !fn.isAsync &&
+                fn.params.isEmpty() &&
                 fn.instructions.size in 1..3 &&
                 !containsCallOrReturn(fn.instructions, fn.name)
         }.associateBy { it.name }
@@ -749,11 +753,31 @@ object IrOptimizer {
         } else optScreensAll
         unreachableScreensRemoved = optScreensAll.size - optScreens.size
 
+        fun cseWidget(w: IrWidget): IrWidget {
+            val (c1, n1) = applyLocalCse(w.onClick)
+            val (c2, n2) = applyLocalCse(w.onChange)
+            cseEliminated += n1 + n2
+            return w.copy(onClick = c1, onChange = c2, children = w.children.map { cseWidget(it) })
+        }
+        val (cseStart, startCseCount) = applyLocalCse(optStart)
+        cseEliminated += startCseCount
+        val cseFunctions = liveFunctions.map { fn ->
+            val (body, n) = applyLocalCse(fn.instructions)
+            cseEliminated += n
+            fn.copy(instructions = body)
+        }
+        val cseScreens = optScreens.map { s ->
+            val (enter, n1) = applyLocalCse(s.onScreenEnter)
+            val (exit, n2) = applyLocalCse(s.onScreenExit)
+            cseEliminated += n1 + n2
+            s.copy(widgets = s.widgets.map { cseWidget(it) }, onScreenEnter = enter, onScreenExit = exit)
+        }
+
         val optBase = app.copy(
             stateSlots = optSlots,
-            functions = liveFunctions,
-            screens = optScreens,
-            onAppStart = optStart
+            functions = cseFunctions,
+            screens = cseScreens,
+            onAppStart = cseStart
         )
         val optCaps = com.kodra.ide.compiler.ir.IrPermissionAnalyzer.deriveCapabilities(optBase)
         val optApp = optBase.copy(
@@ -775,9 +799,66 @@ object IrOptimizer {
                 propagatedLoads = propagatedLoads,
                 deadFunctionsRemoved = deadFunctionsRemoved,
                 inlinedCalls = inlinedCalls,
-                unreachableScreensRemoved = unreachableScreensRemoved
+                unreachableScreensRemoved = unreachableScreensRemoved,
+                cseEliminated = cseEliminated
             )
         )
+    }
+
+    /**
+     * Pure-expression Common Subexpression Elimination (CSE) within a straight-line instruction list.
+     * Reuses a previously computed pure non-trivial expression stored in a state slot when no
+     * intervening store invalidates any slot referenced by that expression.
+     */
+    fun applyLocalCse(instructions: List<IrInstruction>): Pair<List<IrInstruction>, Int> {
+        val exprToSlot = linkedMapOf<IrExpr, String>()
+        var replaced = 0
+        val out = ArrayList<IrInstruction>(instructions.size)
+
+        for (ins in instructions) {
+            if (ins is IrInstruction.StoreState) {
+                val rhs = ins.value
+                val existingSlot = if (isCseCandidate(rhs)) exprToSlot[rhs] else null
+                if (existingSlot != null && existingSlot != ins.name) {
+                    replaced++
+                    out.add(ins.copy(value = IrExpr.LoadState(existingSlot, rhs.type)))
+                } else {
+                    out.add(ins)
+                }
+                // Invalidate any cached entries referencing the mutated slot (or stored in it).
+                exprToSlot.entries.removeIf { (expr, slot) ->
+                    slot == ins.name || referencesSlot(expr, ins.name)
+                }
+                if (existingSlot == null && isCseCandidate(rhs) && !referencesSlot(rhs, ins.name)) {
+                    exprToSlot[rhs] = ins.name
+                }
+            } else {
+                // Conservative barrier on control-flow or external calls.
+                exprToSlot.clear()
+                out.add(ins)
+            }
+        }
+        return out to replaced
+    }
+
+    private fun isCseCandidate(expr: IrExpr): Boolean = when (expr) {
+        is IrExpr.BinOp -> isPureExpr(expr.left) && isPureExpr(expr.right)
+        is IrExpr.UnOp -> isPureExpr(expr.operand)
+        else -> false
+    }
+
+    private fun isPureExpr(expr: IrExpr): Boolean = when (expr) {
+        is IrExpr.ConstString, is IrExpr.ConstNumber, is IrExpr.ConstBool, is IrExpr.ConstNull, is IrExpr.LoadState -> true
+        is IrExpr.BinOp -> isPureExpr(expr.left) && isPureExpr(expr.right)
+        is IrExpr.UnOp -> isPureExpr(expr.operand)
+        else -> false
+    }
+
+    private fun referencesSlot(expr: IrExpr, slot: String): Boolean = when (expr) {
+        is IrExpr.LoadState -> expr.name == slot
+        is IrExpr.BinOp -> referencesSlot(expr.left, slot) || referencesSlot(expr.right, slot)
+        is IrExpr.UnOp -> referencesSlot(expr.operand, slot)
+        else -> false
     }
 
     private fun foldPureBuiltin(name: String, args: List<IrExpr>): IrExpr? {

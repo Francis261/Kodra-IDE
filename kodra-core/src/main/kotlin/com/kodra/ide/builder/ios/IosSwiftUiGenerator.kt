@@ -198,10 +198,19 @@ struct ${prefix}App: App {
         appendLine("    @Published var alertTitle: String? = nil")
         appendLine("    @Published var alertMessage: String? = nil")
         appendLine("    @Published var toastMessage: String? = nil")
-        ir.stateSlots.forEach { slot ->
+        val mutableSlots = ir.stateSlots.filter { !it.isComputed }
+        val computedSlots = ir.stateSlots.filter { it.isComputed }
+        val computedNames = computedSlots.map { it.name }.toSet()
+        val asyncFnNames = ir.functions.filter { it.isAsync }.map { it.name }.toSet()
+        mutableSlots.forEach { slot ->
             val st = kodraTypeToSwift(slot.type, slot.nullable)
             val init = emitSwiftExpr(slot.initial, useSelf = false)
             appendLine("    @Published var ${toSwiftCamel(slot.name)}: $st = $init")
+        }
+        computedSlots.forEach { slot ->
+            val st = kodraTypeToSwift(slot.type, slot.nullable)
+            val expr = emitSwiftExpr(slot.initial, useSelf = false)
+            appendLine("    var ${toSwiftCamel(slot.name)}: $st { $expr }")
         }
         appendLine()
         appendLine("    func onAppStart() {")
@@ -215,7 +224,7 @@ struct ${prefix}App: App {
                 appendLine("        }")
             }
         }
-        ir.onAppStart.forEach { emitSwiftInstruction(it, "        ", this) }
+        ir.onAppStart.forEach { emitSwiftInstruction(it, "        ", this, asyncFnNames = asyncFnNames, computedNames = computedNames) }
         appendLine("    }")
         appendLine()
         appendLine("    func navigate(to screenId: String) {")
@@ -254,9 +263,10 @@ struct ${prefix}App: App {
         appendLine("    }")
         ir.functions.forEach { fn ->
             val params = fn.params.joinToString(", ") { "${toSwiftCamel(it.name)}: ${kodraTypeToSwift(it.type, it.nullable)}" }
+            val asyncKw = if (fn.isAsync) " async" else ""
             appendLine()
-            appendLine("    func ${toSwiftCamel(fn.name)}($params) {")
-            fn.instructions.forEach { emitSwiftInstruction(it, "        ", this) }
+            appendLine("    func ${toSwiftCamel(fn.name)}($params)$asyncKw {")
+            fn.instructions.forEach { emitSwiftInstruction(it, "        ", this, asyncFnNames = asyncFnNames, computedNames = computedNames, inAsync = fn.isAsync) }
             appendLine("    }")
         }
         appendLine("}")
@@ -338,14 +348,16 @@ struct ${prefix}App: App {
         if (screen.title.isNotBlank()) {
             appendLine("        .navigationTitle(\"${escapeSwift(screen.title)}\")")
         }
+        val asyncFnNames = ir.functions.filter { it.isAsync }.map { it.name }.toSet()
+        val computedNames = ir.stateSlots.filter { it.isComputed }.map { it.name }.toSet()
         if (screen.onScreenEnter.isNotEmpty()) {
             appendLine("        .onAppear {")
-            screen.onScreenEnter.forEach { emitSwiftInstruction(it, "            ", this) }
+            screen.onScreenEnter.forEach { emitSwiftInstruction(it, "            ", this, storePrefix = "store.", asyncFnNames = asyncFnNames, computedNames = computedNames) }
             appendLine("        }")
         }
         if (screen.onScreenExit.isNotEmpty()) {
             appendLine("        .onDisappear {")
-            screen.onScreenExit.forEach { emitSwiftInstruction(it, "            ", this) }
+            screen.onScreenExit.forEach { emitSwiftInstruction(it, "            ", this, storePrefix = "store.", asyncFnNames = asyncFnNames, computedNames = computedNames) }
             appendLine("        }")
         }
         appendLine("    }")
@@ -369,8 +381,10 @@ struct ${prefix}App: App {
             }
             "button" -> {
                 val label = w.text?.let { emitSwiftExpr(it, useSelf = false, prefix = "store.") } ?: "\"Action\""
+                val asyncFnNames = ir.functions.filter { it.isAsync }.map { it.name }.toSet()
+                val computedNames = ir.stateSlots.filter { it.isComputed }.map { it.name }.toSet()
                 sb.appendLine("${inner}Button {")
-                w.onClick.forEach { emitSwiftInstruction(it, "$inner    ", sb, storePrefix = "store.") }
+                w.onClick.forEach { emitSwiftInstruction(it, "$inner    ", sb, storePrefix = "store.", asyncFnNames = asyncFnNames, computedNames = computedNames) }
                 sb.appendLine("${inner}} label: {")
                 sb.appendLine("${inner}    Text(String(describing: $label))")
                 sb.appendLine("${inner}        .frame(maxWidth: .infinity)")
@@ -420,6 +434,67 @@ struct ${prefix}App: App {
                 sb.appendLine("${inner}    ProgressView()")
                 sb.appendLine("${inner}}")
             }
+            "canvas" -> {
+                val h = (w.heightDp ?: 220).coerceIn(80, 520)
+                when (w.id) {
+                    "game2d_canvas" -> {
+                        sb.appendLine("${inner}Canvas { context, size in")
+                        sb.appendLine("${inner}    let shipX = CGFloat(min(max(Double(store.playerX), 5), 95) / 100.0) * size.width")
+                        sb.appendLine("${inner}    let shipY = size.height * 0.76")
+                        sb.appendLine("${inner}    for i in 1...2 {")
+                        sb.appendLine("${inner}        var lane = Path(); let lx = size.width * CGFloat(i) / 3.0")
+                        sb.appendLine("${inner}        lane.move(to: CGPoint(x: lx, y: 0)); lane.addLine(to: CGPoint(x: lx, y: size.height))")
+                        sb.appendLine("${inner}        context.stroke(lane, with: .color(.white.opacity(0.2)), lineWidth: 1.2)")
+                        sb.appendLine("${inner}    }")
+                        sb.appendLine("${inner}    var ship = Path()")
+                        sb.appendLine("${inner}    ship.move(to: CGPoint(x: shipX, y: shipY - 24))")
+                        sb.appendLine("${inner}    ship.addLine(to: CGPoint(x: shipX - 16, y: shipY + 16))")
+                        sb.appendLine("${inner}    ship.addLine(to: CGPoint(x: shipX + 16, y: shipY + 16))")
+                        sb.appendLine("${inner}    ship.closeSubpath()")
+                        sb.appendLine("${inner}    context.fill(ship, with: .color(.cyan))")
+                        sb.appendLine("${inner}    let fuelFrac = CGFloat(min(max(store.fuel / 100.0, 0), 1))")
+                        sb.appendLine("${inner}    context.fill(Path(CGRect(x: 12, y: 12, width: (size.width - 24) * fuelFrac, height: 8)), with: .color(.pink))")
+                        sb.appendLine("${inner}}")
+                        sb.appendLine("${inner}.frame(height: $h)")
+                        sb.appendLine("${inner}.background(Color(red: 0.04, green: 0.02, blue: 0.07))")
+                        sb.appendLine("${inner}.clipShape(RoundedRectangle(cornerRadius: 12))")
+                    }
+                    "scene3d_canvas" -> {
+                        sb.appendLine("${inner}Canvas { context, size in")
+                        sb.appendLine("${inner}    let cx = size.width / 2; let cy = size.height / 2")
+                        sb.appendLine("${inner}    let yaw = store.yawDeg * .pi / 180.0; let pitch = store.pitchDeg * .pi / 180.0")
+                        sb.appendLine("${inner}    let fovRad = min(max(store.fov, 30), 110) * .pi / 180.0")
+                        sb.appendLine("${inner}    let focal = Double(min(size.width, size.height)) * 0.42 / tan(fovRad / 2.0) * min(max(store.zoom, 0.4), 4.0)")
+                        sb.appendLine("${inner}    let verts: [(Double, Double, Double)] = [(-1,-1,-1),(1,-1,-1),(1,1,-1),(-1,1,-1),(-1,-1,1),(1,-1,1),(1,1,1),(-1,1,1)]")
+                        sb.appendLine("${inner}    let proj = verts.map { v -> CGPoint in")
+                        sb.appendLine("${inner}        let x1 = v.0 * cos(yaw) - v.2 * sin(yaw)")
+                        sb.appendLine("${inner}        let z1 = v.0 * sin(yaw) + v.2 * cos(yaw)")
+                        sb.appendLine("${inner}        let y2 = v.1 * cos(pitch) - z1 * sin(pitch)")
+                        sb.appendLine("${inner}        let z2 = v.1 * sin(pitch) + z1 * cos(pitch) + 4.5")
+                        sb.appendLine("${inner}        return CGPoint(x: cx + CGFloat(x1 / z2 * focal), y: cy + CGFloat(y2 / z2 * focal))")
+                        sb.appendLine("${inner}    }")
+                        sb.appendLine("${inner}    let alpha = min(max(0.35 + (store.lightIntensity / 100.0) * 0.65, 0.25), 1.0)")
+                        sb.appendLine("${inner}    let edges = [(0,1),(1,2),(2,3),(3,0),(4,5),(5,6),(6,7),(7,4),(0,4),(1,5),(2,6),(3,7)]")
+                        sb.appendLine("${inner}    for (a, b) in edges {")
+                        sb.appendLine("${inner}        var p = Path(); p.move(to: proj[a]); p.addLine(to: proj[b])")
+                        sb.appendLine("${inner}        context.stroke(p, with: .color(.purple.opacity(alpha)), lineWidth: 2.5)")
+                        sb.appendLine("${inner}    }")
+                        sb.appendLine("${inner}}")
+                        sb.appendLine("${inner}.frame(height: $h)")
+                        sb.appendLine("${inner}.background(Color(red: 0.03, green: 0.03, blue: 0.07))")
+                        sb.appendLine("${inner}.clipShape(RoundedRectangle(cornerRadius: 12))")
+                    }
+                    else -> {
+                        sb.appendLine("${inner}Canvas { context, size in")
+                        sb.appendLine("${inner}    let r = min(size.width, size.height) * 0.28")
+                        sb.appendLine("${inner}    context.stroke(Path(ellipseIn: CGRect(x: size.width/2 - r, y: size.height/2 - r, width: r*2, height: r*2)), with: .color(.cyan), lineWidth: 2)")
+                        sb.appendLine("${inner}}")
+                        sb.appendLine("${inner}.frame(height: $h)")
+                        sb.appendLine("${inner}.background(Color(.secondarySystemBackground))")
+                        sb.appendLine("${inner}.clipShape(RoundedRectangle(cornerRadius: 12))")
+                    }
+                }
+            }
             else -> {
                 val txt = w.text?.let { emitSwiftExpr(it, useSelf = false, prefix = "store.") } ?: "\"${escapeSwift(w.kind)}\""
                 sb.appendLine("${inner}Text(String(describing: $txt))")
@@ -428,16 +503,24 @@ struct ${prefix}App: App {
         if (w.visibleIf != null) sb.appendLine("${indent}}")
     }
 
-    private fun emitSwiftInstruction(ins: IrInstruction, indent: String, sb: StringBuilder, storePrefix: String = "") {
+    private fun emitSwiftInstruction(
+        ins: IrInstruction,
+        indent: String,
+        sb: StringBuilder,
+        storePrefix: String = "",
+        asyncFnNames: Set<String> = emptySet(),
+        computedNames: Set<String> = emptySet(),
+        inAsync: Boolean = false
+    ) {
         when (ins) {
             is IrInstruction.Navigate -> sb.appendLine("${indent}${storePrefix}navigate(to: \"${escapeSwift(ins.screenId)}\")")
             is IrInstruction.NavigateBack -> sb.appendLine("${indent}${storePrefix}goBack()")
-            is IrInstruction.StoreState -> sb.appendLine("${indent}${storePrefix}${toSwiftCamel(ins.name)} = ${emitSwiftExpr(ins.value, useSelf = false, prefix = storePrefix)}")
-            is IrInstruction.AddState -> sb.appendLine("${indent}${storePrefix}${toSwiftCamel(ins.name)} += ${emitSwiftExpr(ins.delta, useSelf = false, prefix = storePrefix)}")
-            is IrInstruction.SubState -> sb.appendLine("${indent}${storePrefix}${toSwiftCamel(ins.name)} -= ${emitSwiftExpr(ins.delta, useSelf = false, prefix = storePrefix)}")
-            is IrInstruction.MulState -> sb.appendLine("${indent}${storePrefix}${toSwiftCamel(ins.name)} *= ${emitSwiftExpr(ins.factor, useSelf = false, prefix = storePrefix)}")
-            is IrInstruction.DivState -> sb.appendLine("${indent}${storePrefix}${toSwiftCamel(ins.name)} /= ${emitSwiftExpr(ins.divisor, useSelf = false, prefix = storePrefix)}")
-            is IrInstruction.ToggleState -> sb.appendLine("${indent}${storePrefix}${toSwiftCamel(ins.name)}.toggle()")
+            is IrInstruction.StoreState -> if (ins.name in computedNames) sb.appendLine("${indent}// computed '${ins.name}'") else sb.appendLine("${indent}${storePrefix}${toSwiftCamel(ins.name)} = ${emitSwiftExpr(ins.value, useSelf = false, prefix = storePrefix)}")
+            is IrInstruction.AddState -> if (ins.name in computedNames) sb.appendLine("${indent}// computed '${ins.name}'") else sb.appendLine("${indent}${storePrefix}${toSwiftCamel(ins.name)} += ${emitSwiftExpr(ins.delta, useSelf = false, prefix = storePrefix)}")
+            is IrInstruction.SubState -> if (ins.name in computedNames) sb.appendLine("${indent}// computed '${ins.name}'") else sb.appendLine("${indent}${storePrefix}${toSwiftCamel(ins.name)} -= ${emitSwiftExpr(ins.delta, useSelf = false, prefix = storePrefix)}")
+            is IrInstruction.MulState -> if (ins.name in computedNames) sb.appendLine("${indent}// computed '${ins.name}'") else sb.appendLine("${indent}${storePrefix}${toSwiftCamel(ins.name)} *= ${emitSwiftExpr(ins.factor, useSelf = false, prefix = storePrefix)}")
+            is IrInstruction.DivState -> if (ins.name in computedNames) sb.appendLine("${indent}// computed '${ins.name}'") else sb.appendLine("${indent}${storePrefix}${toSwiftCamel(ins.name)} /= ${emitSwiftExpr(ins.divisor, useSelf = false, prefix = storePrefix)}")
+            is IrInstruction.ToggleState -> if (ins.name in computedNames) sb.appendLine("${indent}// computed '${ins.name}'") else sb.appendLine("${indent}${storePrefix}${toSwiftCamel(ins.name)}.toggle()")
             is IrInstruction.Alert -> {
                 sb.appendLine("${indent}${storePrefix}alertTitle = \"${escapeSwift(ins.title)}\"")
                 sb.appendLine("${indent}${storePrefix}alertMessage = String(describing: ${emitSwiftExpr(ins.message, useSelf = false, prefix = storePrefix)})")
@@ -454,14 +537,21 @@ struct ${prefix}App: App {
             }
             is IrInstruction.InvokeFn -> {
                 val args = ins.args.joinToString(", ") { emitSwiftExpr(it, useSelf = false, prefix = storePrefix) }
-                sb.appendLine("${indent}${storePrefix}${toSwiftCamel(ins.name)}($args)")
+                val callStr = "${storePrefix}${toSwiftCamel(ins.name)}($args)"
+                if (ins.name in asyncFnNames && !inAsync) {
+                    sb.appendLine("${indent}Task { await $callStr }")
+                } else if (ins.name in asyncFnNames) {
+                    sb.appendLine("${indent}await $callStr")
+                } else {
+                    sb.appendLine("${indent}$callStr")
+                }
             }
             is IrInstruction.Branch -> {
                 sb.appendLine("${indent}if ${emitSwiftExpr(ins.condition, useSelf = false, prefix = storePrefix)} {")
-                ins.thenBlock.forEach { emitSwiftInstruction(it, "$indent    ", sb, storePrefix) }
+                ins.thenBlock.forEach { emitSwiftInstruction(it, "$indent    ", sb, storePrefix, asyncFnNames, computedNames, inAsync) }
                 if (ins.elseBlock.isNotEmpty()) {
                     sb.appendLine("${indent}} else {")
-                    ins.elseBlock.forEach { emitSwiftInstruction(it, "$indent    ", sb, storePrefix) }
+                    ins.elseBlock.forEach { emitSwiftInstruction(it, "$indent    ", sb, storePrefix, asyncFnNames, computedNames, inAsync) }
                 }
                 sb.appendLine("${indent}}")
             }

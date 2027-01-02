@@ -102,6 +102,7 @@ object IrJsonSerializer {
             slot.genericArg?.let { kv(this, "genericArg", it) }
             if (slot.nullable) kvBool(this, "nullable", true)
             if (slot.persist) kvBool(this, "persist", true)
+            if (slot.isComputed) kvBool(this, "computed", true)
             append(",\"initial\":")
             writeExpr(this, slot.initial)
             append('}')
@@ -122,6 +123,7 @@ object IrJsonSerializer {
                 append('}')
             }
             append(']')
+            if (fn.isAsync) kvBool(this, "async", true)
             kv(this, "returnType", fn.returnType.displayName)
             append(",\"body\":[")
             fn.instructions.forEachIndexed { iIdx, ins ->

@@ -1,0 +1,43 @@
+name: Kodra Ecosystem CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  verify-jvm-and-distributions:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run core, CLI, and registry tests
+        run: ./gradlew :kodra-core:test :kodra-cli:test :kodra-registry:test --console=plain
+
+      - name: Build CLI and Registry distributions
+        run: ./gradlew :kodra-cli:installDist :kodra-registry:installDist --console=plain
+
+      - name: Smoke test CLI binary
+        run: |
+          ./kodra-cli/build/install/kodra/bin/kodra version
+          ./kodra-cli/build/install/kodra/bin/kodra --json version
+
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kodra-jvm-test-reports
+          path: |
+            kodra-core/build/reports/tests/
+            kodra-cli/build/reports/tests/
+            kodra-registry/build/reports/tests/

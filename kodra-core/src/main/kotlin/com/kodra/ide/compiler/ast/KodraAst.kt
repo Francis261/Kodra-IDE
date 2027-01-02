@@ -170,7 +170,8 @@ data class KodraStateDecl(
     val nullable: Boolean = false,
     val persist: Boolean = false,
     val genericArg: String? = null,
-    val rawType: String? = null
+    val rawType: String? = null,
+    val isComputed: Boolean = false
 )
 
 data class KodraFunctionDecl(
@@ -178,7 +179,8 @@ data class KodraFunctionDecl(
     val params: List<KodraParam> = emptyList(),
     val returnType: KodraType = KodraType.VOID,
     val actions: List<KodraAction>,
-    val span: SourceSpan
+    val span: SourceSpan,
+    val isAsync: Boolean = false
 )
 
 data class KodraParam(

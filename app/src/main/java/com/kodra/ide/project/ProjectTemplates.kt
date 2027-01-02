@@ -11,7 +11,7 @@ data class KodraTemplate(
 
 object ProjectTemplates {
 
-    val all: List<KodraTemplate> = listOf(
+    val all: List<KodraTemplate> = NativeDslTemplates.all + listOf(
         KodraTemplate(
             id = "pulse_counter",
             name = "Multi-Screen Counter",
